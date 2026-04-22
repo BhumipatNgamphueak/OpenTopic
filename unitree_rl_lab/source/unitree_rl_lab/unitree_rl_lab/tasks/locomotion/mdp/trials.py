@@ -1,29 +1,28 @@
-"""LocoFormer-style random multi-trial episodes.
+"""LocoFormer-style random multi-trial episodes (paper-accurate formulation).
 
-Each episode is a sequence of N trials. N and the trial length are sampled
-uniformly per-episode per-env at reset time — matching the LocoFormer paper,
-which trains under a *distribution* of trial structures so the policy can't
-rely on a fixed within-episode cadence. Inside an episode:
+Paper (sec. 3.1 + large-scale RL section):
+  Episode = k trials where each trial has fixed length tau seconds.
+  Modified formulation: sample adaptation time budget u ~ Uniform(0, U),
+  run floor(u / tau) adaptation trials, then ONE final trial.
+    total trials = floor(u / tau) + 1
 
+Two-phase curriculum (paper):
+  Phase 1 (early): shorter tau, smaller U  -> dense adaptation signal
+  Phase 2 (later): longer tau, larger U    -> prepares for deployment
+
+Phase transition is controlled by ``phase2_start_steps`` (env.common_step_counter).
+With num_steps_per_env=128 and num_envs=4096: one PPO iter = 128 env.step() calls.
+Phase 2 at iter 20,000 -> phase2_start_steps = 20_000 * 128 = 2_560_000.
+
+Within an episode:
 * domain randomization stays fixed (startup + once-per-reset events)
-* the robot pose is reset at each trial boundary, WITHOUT raising done
-* the TXL KV cache keeps rolling so attention sees the prior trials
+* robot pose is reset at each trial boundary WITHOUT raising done
+* TXL KV cache rolls over so attention sees prior trials
 
-The module exposes three MDP terms:
-
-* :func:`sample_trial_schedule` — reset-mode event that samples per-env
-  ``_trial_length_steps`` and ``_num_trials_target`` and zeros the counters.
-* :func:`trial_step_hook` — interval-mode event wired to fire every step (via
-  ``interval_range_s=(0.0, 0.0)`` with ``is_global_time=False``). Increments
-  the trial counter, performs the pose reset on a mid-episode trial boundary,
-  and marks ``_trial_boundary_this_step`` / ``_episode_should_end`` flags for
-  the PPO patch and the termination term to consume.
-* :func:`trial_count_complete` — termination that fires when
-  ``_episode_should_end`` is True. Tagged ``time_out=True`` so PPO bootstraps
-  the value target at the real episode boundary.
-
-All per-env state lives as plain attributes on ``env`` (no side storage) and
-is lazy-initialized on first call so we don't need env-type surgery.
+MDP terms exposed:
+* sample_trial_schedule  -- reset event: samples tau and u, sets counters
+* trial_step_hook        -- interval event (every step): ticks counter, poses reset
+* trial_count_complete   -- termination: fires when all trials exhausted
 """
 
 from __future__ import annotations
@@ -56,13 +55,25 @@ def _ensure_state(env: "ManagerBasedRLEnv") -> None:
 def sample_trial_schedule(
     env: "ManagerBasedRLEnv",
     env_ids: torch.Tensor | slice | None,
-    trial_length_s_range: tuple[float, float] = (0.0, 15.0),
-    num_trials_range: tuple[int, int] = (1, 10),
+    # Phase 1 (early training) -- shorter trials, smaller adaptation budget
+    trial_length_s: float = 5.0,
+    adaptation_budget_s_max: float = 20.0,
+    # Phase 2 (later training) -- longer trials, larger adaptation budget
+    phase2_trial_length_s: float = 15.0,
+    phase2_budget_s_max: float = 60.0,
+    # Step at which to switch to phase 2 (env.common_step_counter).
+    # 0 = stay in phase 1 forever (useful during initial experiments).
+    # With num_steps_per_env=128: iter 20_000 -> 20_000 * 128 = 2_560_000
+    phase2_start_steps: int = 2_560_000,
 ) -> None:
     """Sample a fresh trial schedule for the given envs at episode reset.
 
-    Clamps below to 1 step / 1 trial — zero-length degenerate episodes are
-    excluded. Loosen the lower bounds here if you want to legalize zeros.
+    Paper formulation:
+        u ~ Uniform(0, U)
+        num_trials = floor(u / tau) + 1   (floor adaptation trials + 1 final)
+
+    u=0 gives 0 adaptation trials and 1 final trial (valid per paper).
+    All trials in the episode have the same length tau (fixed per phase).
     """
     _ensure_state(env)
 
@@ -77,19 +88,25 @@ def sample_trial_schedule(
     if n == 0:
         return
 
+    # Select phase based on global step counter.
+    step = getattr(env, "common_step_counter", 0)
+    if phase2_start_steps > 0 and step >= phase2_start_steps:
+        tau = float(phase2_trial_length_s)
+        U = float(phase2_budget_s_max)
+    else:
+        tau = float(trial_length_s)
+        U = float(adaptation_budget_s_max)
+
     step_dt = float(env.step_dt)
+    trial_length_steps = max(1, round(tau / step_dt))
 
-    lo_s, hi_s = float(trial_length_s_range[0]), float(trial_length_s_range[1])
-    length_s = torch.empty(n, device=env.device).uniform_(lo_s, hi_s)
-    length_steps = (length_s / step_dt).round().to(torch.long).clamp_min_(1)
+    # u ~ Uniform(0, U) exactly as paper specifies
+    u = torch.empty(n, device=env.device).uniform_(0.0, U)
+    num_adaptation = (u / tau).floor().to(torch.long)
+    # total = adaptation trials + 1 final trial, minimum 1
+    num_trials = (num_adaptation + 1).clamp_min_(1)
 
-    lo_n, hi_n = int(num_trials_range[0]), int(num_trials_range[1])
-    # randint upper is exclusive, so +1 to include hi_n.
-    num_trials = torch.randint(
-        max(lo_n, 1), max(hi_n, 1) + 1, (n,), device=env.device, dtype=torch.long
-    )
-
-    env._trial_length_steps[env_ids] = length_steps
+    env._trial_length_steps[env_ids] = trial_length_steps
     env._num_trials_target[env_ids] = num_trials
     env._trial_counter[env_ids] = 0
     env._trials_done[env_ids] = 0
@@ -136,8 +153,7 @@ def trial_step_hook(
     if env_ids.numel() == 0:
         return
 
-    # Clear stale boundary flag from last step for these envs first. The PPO
-    # patch is expected to have already consumed the previous step's value.
+    # Clear stale boundary flag from last step for these envs first.
     env._trial_boundary_this_step[env_ids] = False
 
     env._trial_counter[env_ids] += 1
@@ -148,31 +164,25 @@ def trial_step_hook(
     if not bool(boundary.any()):
         return
 
-    # Relative indices of envs hitting a boundary this step.
     boundary_local = boundary.nonzero(as_tuple=False).flatten()
     boundary_global = env_ids[boundary_local]
 
-    # Advance trials_done for these envs; reset the per-trial counter.
     env._trials_done[boundary_global] += 1
     env._trial_counter[boundary_global] = 0
 
     trials_done = env._trials_done[boundary_global]
     trials_target = env._num_trials_target[boundary_global]
 
-    # Envs whose episode has now completed all its trials: mark end-of-episode.
     episode_end_local = trials_done >= trials_target
     if bool(episode_end_local.any()):
         end_global = boundary_global[episode_end_local]
         env._episode_should_end[end_global] = True
 
-    # Envs that still have trials to run: physical pose reset, keep context.
     mid_trial_local = ~episode_end_local
     if bool(mid_trial_local.any()):
         mid_global = boundary_global[mid_trial_local]
         env._trial_boundary_this_step[mid_global] = True
 
-        # Default pose / joint ranges match the reset events elsewhere in the
-        # env config. Callers may override via kwargs on the EventTermCfg.
         if pose_range is None:
             pose_range = {
                 "x": (-0.5, 0.5),
@@ -209,8 +219,7 @@ def trial_count_complete(env: "ManagerBasedRLEnv") -> torch.Tensor:
     """Termination: True once the per-env trial count has been exhausted.
 
     Marked ``time_out=True`` in the config so PPO bootstraps the value
-    target at the episode boundary (otherwise this termination, which is
-    not a failure, would be treated as a terminal zero-return state).
+    target at the episode boundary (not a failure terminal state).
     """
     _ensure_state(env)
     return env._episode_should_end.clone()

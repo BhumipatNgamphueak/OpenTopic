@@ -103,3 +103,25 @@ class TxlPPORunnerCfg(BasePPORunnerCfg):
         self.algorithm.clip_param = 0.2
         # Bump entropy bonus to prevent action noise from collapsing.
         self.algorithm.entropy_coef = 0.02
+
+
+@configclass
+class BaselinePPORunnerCfg(BasePPORunnerCfg):
+    """MLP baseline runner — total env-step budget matched to TXL max training.
+
+    TXL budget:  50 000 iters × 4 096 envs × 128 steps/env = 26.2 B steps
+    Baseline:   266 667 iters × 4 096 envs ×  24 steps/env = 26.2 B steps
+    """
+
+    num_steps_per_env = 24
+    max_iterations = 266_667
+    save_interval = 1000
+    experiment_name = "unitree_go2_velocity_baseline"
+
+    def __post_init__(self):
+        super().__post_init__() if hasattr(super(), "__post_init__") else None
+        self.algorithm.schedule = "fixed"
+        self.algorithm.learning_rate = 1.0e-4
+        self.algorithm.num_mini_batches = 16
+        self.algorithm.entropy_coef = 0.02
+        self.policy.init_noise_std = 0.5

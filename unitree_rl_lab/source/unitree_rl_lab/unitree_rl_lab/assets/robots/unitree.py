@@ -17,15 +17,13 @@ from isaaclab.utils import configclass
 
 from unitree_rl_lab.assets.robots import unitree_actuators
 
-# Use environment variable or fallback to IsaacLab extension data directory
-# Users should set ISAACLAB_PATH to their IsaacLab installation
 UNITREE_MODEL_DIR = os.getenv(
     "UNITREE_MODEL_DIR",
-    os.path.join(os.getenv("ISAACLAB_PATH", os.path.expanduser("~/IsaacLab")),
-                 "source/extensions/omni.isaac.lab_assets/data/Robots/Unitree")
+    os.path.expanduser("~/robot_lab_4.5.0/source/robot_lab/data/Robots/Unitree")
 )
+# URDF directory (only needed for URDF-based spawning, currently unused for Go2)
 UNITREE_ROS_DIR = os.path.join(
-    os.getenv("UNITREE_LAB", os.path.expanduser("~/Vistec_Intern_Exam/unitree_rl_lab")),
+    os.getenv("UNITREE_LAB", os.path.normpath(os.path.join(os.path.dirname(__file__), "../../../../../"))),
     "unitree_ros"
 )
 

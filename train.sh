@@ -12,7 +12,7 @@
 
 ISAACLAB_PATH="${ISAACLAB_PATH:-$HOME/IsaacLab}"
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
-export UNITREE_MODEL_DIR="${UNITREE_MODEL_DIR:-/home/drl-68/robot_lab_4.5.0/source/robot_lab/data/Robots/Unitree}"
+export UNITREE_MODEL_DIR="${UNITREE_MODEL_DIR:-$HOME/robot_lab_4.5.0/source/robot_lab/data/Robots/Unitree}"
 TASK="${TASK:-Unitree-Go2-Velocity-TXL}"
 SCRIPT="$ISAACLAB_PATH/scripts/reinforcement_learning/rsl_rl/train.py"
 

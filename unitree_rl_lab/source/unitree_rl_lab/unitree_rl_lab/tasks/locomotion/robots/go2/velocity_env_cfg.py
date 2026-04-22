@@ -19,16 +19,27 @@ import isaaclab.terrains as terrain_gen
 # fires with ``time_out=True``, rsl_rl marks done, and the policy's context +
 # random dynamics are both refreshed.
 #
-# Ranges match the LocoFormer spec chosen for GO2:
-#   * trial length: Uniform[1, 15] s (>=50 policy steps — short enough for
-#   * num trials  : Uniform[1, 10]   (0 is clamped away to keep episodes non-
-#                   degenerate — loosen in ``mdp/trials.py`` if desired)
-# ``EPISODE_LENGTH_S_MAX`` is the hard safety cap passed to Isaac Lab's
-# ``episode_length_s`` so the raw env never runs past the worst-case trial
-# budget; the per-env termination normally fires long before this cap.
-TRIAL_LENGTH_S_RANGE: tuple[float, float] = (1.0, 15.0)
-NUM_TRIALS_RANGE: tuple[int, int] = (1, 10)
-EPISODE_LENGTH_S_MAX: float = TRIAL_LENGTH_S_RANGE[1] * NUM_TRIALS_RANGE[1] + 5.0  # 155 s
+# LocoFormer paper time-budget formulation (sec. 3.1):
+#   u ~ Uniform(0, U);  num_trials = floor(u / tau) + 1
+#   u=0 → 1 trial (final only); u=U → floor(U/tau)+1 trials max.
+#
+# Two-phase curriculum:
+#   Phase 1 (iter 0  ..20k): tau=5s,  U=45s  -> 1–10 trials, episode 5–50s
+#   Phase 2 (iter 20k..50k): tau=15s, U=135s -> 1–10 trials, episode 15–150s
+#   Both phases share the same max trial count (10) as the original code.
+#
+# Phase transition at env.common_step_counter = 20_000 * 128 = 2_560_000
+# (128 steps/env/iter with num_steps_per_env=128).
+#
+# EPISODE_LENGTH_S_MAX is the hard Isaac Lab safety cap — set to the phase 2
+# worst case so the cap never fires before trial_count_complete does.
+TRIAL_PHASE1_LENGTH_S: float = 5.0    # tau phase 1: short trials
+TRIAL_PHASE1_BUDGET_S: float = 45.0  # U phase 1:  floor(45/5)+1 = 10 trials max
+TRIAL_PHASE2_LENGTH_S: float = 15.0  # tau phase 2: deployment-length trials
+TRIAL_PHASE2_BUDGET_S: float = 135.0 # U phase 2:  floor(135/15)+1 = 10 trials max
+TRIAL_PHASE2_START_STEPS: int = 2_560_000  # iter 20_000 * 128 steps/iter
+# Both phases cap at 10 trials; max episode = 10 * 15s = 150s (matches original)
+EPISODE_LENGTH_S_MAX: float = TRIAL_PHASE2_LENGTH_S * 10 + 5.0  # 155 s
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
 from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.managers import CurriculumTermCfg as CurrTerm
@@ -46,7 +57,7 @@ from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR, ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveGaussianNoiseCfg as Gnoise
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 
-from unitree_rl_lab.assets.robots.unitree import UNITREE_GO2_CFG as ROBOT_CFG  # Using default PD control
+from unitree_rl_lab.assets.robots.unitree import UNITREE_GO2_CFG as ROBOT_CFG  # UnitreeActuatorCfg_Go2HV: torque-speed curve + delay
 from unitree_rl_lab.tasks.locomotion import mdp
 
 COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
@@ -269,8 +280,11 @@ class EventCfg:
         func=mdp.sample_trial_schedule,
         mode="reset",
         params={
-            "trial_length_s_range": TRIAL_LENGTH_S_RANGE,
-            "num_trials_range": NUM_TRIALS_RANGE,
+            "trial_length_s": TRIAL_PHASE1_LENGTH_S,
+            "adaptation_budget_s_max": TRIAL_PHASE1_BUDGET_S,
+            "phase2_trial_length_s": TRIAL_PHASE2_LENGTH_S,
+            "phase2_budget_s_max": TRIAL_PHASE2_BUDGET_S,
+            "phase2_start_steps": TRIAL_PHASE2_START_STEPS,
         },
     )
 
@@ -598,3 +612,195 @@ class RobotPlayEnvCfg(RobotEnvCfg):
         self.scene.terrain.terrain_generator.num_rows = 2
         self.scene.terrain.terrain_generator.num_cols = 1
         self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+
+
+@configclass
+class BaselineRewardsCfg(RewardsCfg):
+    """Rewards for MLP baseline — identical to TXL reward structure."""
+
+    pass
+
+
+@configclass
+class RobotBaselineEnvCfg(RobotEnvCfg):
+    """MLP baseline: same DR as TXL, standard single-trial 20-second episodes.
+
+    Strips the LocoFormer multi-trial structure (events, termination, obs
+    signals) so the MLP sees a plain single-episode environment while keeping
+    every DR range and reward term identical to the TXL training env.
+    """
+
+    rewards: BaselineRewardsCfg = BaselineRewardsCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 4096
+        # Standard fixed-length episodes — no trial budget
+        self.episode_length_s = 20.0
+        # Remove trial-specific events
+        self.events.sample_trial_schedule = None
+        self.events.trial_step_hook = None
+        # Remove trial-budget termination (time_out handles episode end)
+        self.terminations.trial_count_complete = None
+        # Drop trial-phase signals — MLP has no memory to utilise them
+        self.observations.policy.trial_boundary = None
+        self.observations.policy.trial_progress = None
+        self.observations.critic.trial_boundary = None
+        self.observations.critic.trial_progress = None
+
+
+@configclass
+class RobotBaselinePlayEnvCfg(RobotBaselineEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.scene.terrain.terrain_generator.num_rows = 2
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+
+
+@configclass
+class RobotBaselineOODEnvCfg(RobotBaselineEnvCfg):
+    """OOD eval for the MLP baseline: 3× DR perturbation, no trial structure, 48-dim obs."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 100
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum = CurriculumCfg()
+        self.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+        self.events.physics_material.params["static_friction_range"] = (0.1, 2.5)
+        self.events.physics_material.params["dynamic_friction_range"] = (0.1, 2.5)
+        self.events.randomize_base_mass.params["mass_distribution_params"] = (0.7, 1.3)
+        self.events.randomize_base_inertia.params["scale_range"] = (0.4, 1.6)
+        self.events.randomize_base_com.params["x_range"] = (-0.15, 0.15)
+        self.events.randomize_base_com.params["y_range"] = (-0.15, 0.15)
+        self.events.randomize_base_com.params["z_range"] = (-0.15, 0.15)
+        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.55, 1.45)
+        self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.40, 1.60)
+        self.events.base_external_force_torque.params["force_range"] = (-60.0, 60.0)
+        self.events.base_external_force_torque.params["torque_range"] = (-3.0, 3.0)
+        self.events.push_robot.params["velocity_range"] = {"x": (-1.5, 1.5), "y": (-1.5, 1.5)}
+
+
+@configclass
+class RobotOODEvalEnvCfg(RobotEnvCfg):
+    """OOD evaluation config: 3× every DR range vs. training.
+
+    Used to test policy generalisation beyond the training distribution.
+    The command ranges are set to the full limit_ranges so the robot is
+    evaluated at maximum commanded speeds.  Curriculum is disabled so the
+    command range never changes during eval.
+
+    Training DR → OOD DR (×3 perturbation around nominal):
+      friction       [0.5, 1.5]  →  [0.1, 2.5]
+      mass scale     [0.9, 1.1]  →  [0.7, 1.3]
+      inertia scale  [0.8, 1.2]  →  [0.4, 1.6]
+      CoM offset     ±0.05 m     →  ±0.15 m
+      stiffness      [0.85,1.15] →  [0.55, 1.45]
+      damping        [0.80,1.20] →  [0.40, 1.60]
+      ext. force     ±20 N       →  ±60 N
+      ext. torque    ±1.0 Nm     →  ±3.0 Nm
+      push vel       ±0.5 m/s    →  ±1.5 m/s
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 100
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum = CurriculumCfg()
+        self.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+
+        self.events.physics_material.params["static_friction_range"] = (0.1, 2.5)
+        self.events.physics_material.params["dynamic_friction_range"] = (0.1, 2.5)
+        self.events.randomize_base_mass.params["mass_distribution_params"] = (0.7, 1.3)
+        self.events.randomize_base_inertia.params["scale_range"] = (0.4, 1.6)
+        self.events.randomize_base_com.params["x_range"] = (-0.15, 0.15)
+        self.events.randomize_base_com.params["y_range"] = (-0.15, 0.15)
+        self.events.randomize_base_com.params["z_range"] = (-0.15, 0.15)
+        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.55, 1.45)
+        self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.40, 1.60)
+        self.events.base_external_force_torque.params["force_range"] = (-60.0, 60.0)
+        self.events.base_external_force_torque.params["torque_range"] = (-3.0, 3.0)
+        self.events.push_robot.params["velocity_range"] = {"x": (-1.5, 1.5), "y": (-1.5, 1.5)}
+
+
+@configclass
+class RobotBaselineOOD2xEnvCfg(RobotBaselineEnvCfg):
+    """OOD eval for the MLP baseline: 2x DR perturbation, no trial structure.
+
+    Training DR -> OOD DR (x2 perturbation around nominal):
+      friction       [0.5, 1.5]  ->  [0.1, 2.0]
+      mass scale     [0.9, 1.1]  ->  [0.8, 1.2]
+      inertia scale  [0.8, 1.2]  ->  [0.6, 1.4]
+      CoM offset     +-0.05 m    ->  +-0.10 m
+      stiffness      [0.85,1.15] ->  [0.70, 1.30]
+      damping        [0.80,1.20] ->  [0.60, 1.40]
+      ext. force     +-20 N      ->  +-40 N
+      ext. torque    +-1.0 Nm    ->  +-2.0 Nm
+      push vel       +-0.5 m/s   ->  +-1.0 m/s
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 100
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum = CurriculumCfg()
+        self.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+        self.events.physics_material.params["static_friction_range"] = (0.1, 2.0)
+        self.events.physics_material.params["dynamic_friction_range"] = (0.1, 2.0)
+        self.events.randomize_base_mass.params["mass_distribution_params"] = (0.8, 1.2)
+        self.events.randomize_base_inertia.params["scale_range"] = (0.6, 1.4)
+        self.events.randomize_base_com.params["x_range"] = (-0.10, 0.10)
+        self.events.randomize_base_com.params["y_range"] = (-0.10, 0.10)
+        self.events.randomize_base_com.params["z_range"] = (-0.10, 0.10)
+        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.70, 1.30)
+        self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.60, 1.40)
+        self.events.base_external_force_torque.params["force_range"] = (-40.0, 40.0)
+        self.events.base_external_force_torque.params["torque_range"] = (-2.0, 2.0)
+        self.events.push_robot.params["velocity_range"] = {"x": (-1.0, 1.0), "y": (-1.0, 1.0)}
+
+
+@configclass
+class RobotOODEval2xEnvCfg(RobotEnvCfg):
+    """OOD evaluation config for TXL: 2x every DR range vs. training, multi-trial.
+
+    Training DR -> OOD DR (x2 perturbation around nominal):
+      friction       [0.5, 1.5]  ->  [0.1, 2.0]
+      mass scale     [0.9, 1.1]  ->  [0.8, 1.2]
+      inertia scale  [0.8, 1.2]  ->  [0.6, 1.4]
+      CoM offset     +-0.05 m    ->  +-0.10 m
+      stiffness      [0.85,1.15] ->  [0.70, 1.30]
+      damping        [0.80,1.20] ->  [0.60, 1.40]
+      ext. force     +-20 N      ->  +-40 N
+      ext. torque    +-1.0 Nm    ->  +-2.0 Nm
+      push vel       +-0.5 m/s   ->  +-1.0 m/s
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 100
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum = CurriculumCfg()
+        self.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+        self.events.physics_material.params["static_friction_range"] = (0.1, 2.0)
+        self.events.physics_material.params["dynamic_friction_range"] = (0.1, 2.0)
+        self.events.randomize_base_mass.params["mass_distribution_params"] = (0.8, 1.2)
+        self.events.randomize_base_inertia.params["scale_range"] = (0.6, 1.4)
+        self.events.randomize_base_com.params["x_range"] = (-0.10, 0.10)
+        self.events.randomize_base_com.params["y_range"] = (-0.10, 0.10)
+        self.events.randomize_base_com.params["z_range"] = (-0.10, 0.10)
+        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.70, 1.30)
+        self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.60, 1.40)
+        self.events.base_external_force_torque.params["force_range"] = (-40.0, 40.0)
+        self.events.base_external_force_torque.params["torque_range"] = (-2.0, 2.0)
+        self.events.push_robot.params["velocity_range"] = {"x": (-1.0, 1.0), "y": (-1.0, 1.0)}
