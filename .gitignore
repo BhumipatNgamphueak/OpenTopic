@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg
+*.egg-info/
+.eggs/
+
+# Virtual environments
+venv/
+ENV/
+.venv
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Training logs and checkpoints
+logs/
+outputs/
+
+# Model checkpoints (large)
+*.pt
+*.ckpt
+*.pt.bak
+
+# Claude AI memory
+.claude/
+
+# Data files
+*.npz
+*.csv
+*.bag

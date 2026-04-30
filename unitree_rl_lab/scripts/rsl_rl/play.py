@@ -178,6 +178,11 @@ def main():
             return obs_data
 
     timestep = 0
+    _prev_trials_done = 0
+    _inner_env = env.unwrapped
+    _has_trial_state = hasattr(_inner_env, "_trial_boundary_this_step") and hasattr(_inner_env, "_trials_done")
+    if _has_trial_state:
+        print("\n=== Episode start — Trial 1 ===")
     # simulate environment
     while simulation_app.is_running():
         start_time = time.time()
@@ -187,7 +192,20 @@ def main():
             policy_obs = extract_policy_obs(obs)
             actions = policy(policy_obs)
             # env stepping
-            obs, _, _, _ = env.step(actions)
+            obs, _, dones, _ = env.step(actions)
+            # reset TXL KV cache for envs whose episode just ended
+            # (trial boundaries are NOT resets — context must carry across trials)
+            if hasattr(policy_nn, "reset"):
+                policy_nn.reset(dones)
+        if _has_trial_state:
+            trials_done = int(_inner_env._trials_done[0].item())
+            if _inner_env._trial_boundary_this_step[0].item():
+                print(f"\n--- Trial {trials_done + 1} ---")
+                _prev_trials_done = trials_done
+            elif trials_done < _prev_trials_done:
+                # episode reset: trial counter wrapped back to 0
+                _prev_trials_done = 0
+                print("\n=== Episode start — Trial 1 ===")
         if args_cli.video:
             timestep += 1
             # Exit the play loop after recording one video

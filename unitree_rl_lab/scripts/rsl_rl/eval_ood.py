@@ -1,0 +1,349 @@
+"""OOD evaluation script — episode-level and per-trial metrics.
+
+For TXL (multi-trial): reports per-trial survival and tracking to reveal
+in-context adaptation across trials within one episode.  If TXL is working,
+survival rate and tracking quality should *improve* from Trial 1 → Trial N
+as the transformer accumulates context.
+
+For MLP baseline (single-trial): reports standard episode-level metrics.
+
+Usage:
+    python scripts/rsl_rl/eval_ood.py \\
+        --task Unitree-Go2-Velocity-TXL-OOD \\
+        --checkpoint /path/to/model_XXXX.pt \\
+        [--num_episodes 100] [--num_envs 50]
+"""
+
+"""Launch Isaac Sim first."""
+
+import argparse
+import math
+import os
+import statistics
+
+from isaaclab.app import AppLauncher
+import cli_args  # isort: skip
+
+parser = argparse.ArgumentParser(description="OOD evaluation for RSL-RL policy.")
+parser.add_argument("--num_envs", type=int, default=50)
+parser.add_argument("--num_episodes", type=int, default=100)
+parser.add_argument("--task", type=str, default="Unitree-Go2-Velocity-TXL-OOD")
+parser.add_argument("--disable_fabric", action="store_true", default=False)
+cli_args.add_rsl_rl_args(parser)
+AppLauncher.add_app_launcher_args(parser)
+args_cli = parser.parse_args()
+
+app_launcher = AppLauncher(args_cli)
+simulation_app = app_launcher.app
+
+"""Everything below runs after the simulator is up."""
+
+import gymnasium as gym
+import torch
+
+from rsl_rl.runners import OnPolicyRunner
+
+import isaaclab_tasks  # noqa: F401
+from isaaclab.envs import DirectMARLEnv, multi_agent_to_single_agent
+from isaaclab.utils.assets import retrieve_file_path
+from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlVecEnvWrapper
+from isaaclab_tasks.utils import get_checkpoint_path
+
+import unitree_rl_lab.tasks  # noqa: F401
+from unitree_rl_lab.utils.parser_cfg import parse_env_cfg
+
+
+def _tracking_exp(actual: torch.Tensor, cmd: torch.Tensor, std: float) -> torch.Tensor:
+    return torch.exp(-torch.sum((actual - cmd) ** 2, dim=-1) / (std ** 2))
+
+
+def _stats(lst):
+    if not lst:
+        return 0.0, 0.0
+    return statistics.mean(lst), (statistics.stdev(lst) if len(lst) > 1 else 0.0)
+
+
+def main():
+    num_envs = args_cli.num_envs
+    num_episodes_target = args_cli.num_episodes
+
+    env_cfg = parse_env_cfg(
+        args_cli.task,
+        device=args_cli.device,
+        num_envs=num_envs,
+        use_fabric=not args_cli.disable_fabric,
+        entry_point_key="play_env_cfg_entry_point",
+    )
+    agent_cfg: RslRlOnPolicyRunnerCfg = cli_args.parse_rsl_rl_cfg(args_cli.task, args_cli)
+
+    log_root_path = os.path.abspath(os.path.join("logs", "rsl_rl", agent_cfg.experiment_name))
+    if args_cli.checkpoint:
+        resume_path = retrieve_file_path(args_cli.checkpoint)
+    else:
+        resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
+
+    print(f"[OOD-EVAL] Checkpoint : {resume_path}")
+    print(f"[OOD-EVAL] Task       : {args_cli.task}")
+    print(f"[OOD-EVAL] Envs       : {num_envs}  |  Target episodes: {num_episodes_target}")
+
+    env = gym.make(args_cli.task, cfg=env_cfg)
+    if isinstance(env.unwrapped, DirectMARLEnv):
+        env = multi_agent_to_single_agent(env)
+    env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+
+    runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
+    runner.load(resume_path)
+    runner.alg.policy.eval()
+    policy = runner.get_inference_policy(device=env.unwrapped.device)
+
+    raw_env = env.unwrapped
+    device  = raw_env.device
+
+    # Detect multi-trial mode by checking termination terms.
+    try:
+        term_names = (
+            raw_env.termination_manager.active_terms
+            if hasattr(raw_env.termination_manager, "active_terms")
+            else list(raw_env.termination_manager._terms.keys())
+        )
+        is_multi_trial = "trial_count_complete" in term_names
+    except AttributeError:
+        is_multi_trial = False
+
+    mode_str = "Multi-trial / TXL" if is_multi_trial else "Single-trial / MLP baseline"
+    print(f"[OOD-EVAL] Mode       : {mode_str}")
+    print(f"\n[OOD-EVAL] Running evaluation …")
+    print("-" * 65)
+
+    # ── Episode-level accumulators ───────────────────────────────────────────
+    episodes_done = 0
+    success_count = 0
+    fall_count    = 0
+
+    ep_len_buf      = []
+    lin_track_buf   = []
+    ang_track_buf   = []
+    track_error_buf = []
+
+    ep_steps       = torch.zeros(num_envs, device=device)
+    ep_lin_track   = torch.zeros(num_envs, device=device)
+    ep_ang_track   = torch.zeros(num_envs, device=device)
+    ep_track_error = torch.zeros(num_envs, device=device)
+
+    # ── Per-trial accumulators (multi-trial mode only) ───────────────────────
+    MAX_TRIALS = 15
+    if is_multi_trial:
+        # per_trial_completions[t] — list of (lin, ang, err) for trials that
+        # finished naturally at trial slot t (0-indexed).
+        per_trial_completions = [[] for _ in range(MAX_TRIALS)]
+        # per_trial_failures[t]   — number of falls that happened during trial t.
+        per_trial_failures    = [0] * MAX_TRIALS
+
+        ep_trial_idx         = torch.zeros(num_envs, dtype=torch.long, device=device)
+        ep_trial_steps       = torch.zeros(num_envs, device=device)
+        ep_trial_lin_track   = torch.zeros(num_envs, device=device)
+        ep_trial_ang_track   = torch.zeros(num_envs, device=device)
+        ep_trial_track_error = torch.zeros(num_envs, device=device)
+
+    obs, _ = env.get_observations()
+
+    while episodes_done < num_episodes_target:
+        with torch.no_grad():
+            actions = policy(obs)
+        obs, _, dones, infos = env.step(actions)
+
+        # ── Per-step metrics ─────────────────────────────────────────────────
+        robot       = raw_env.scene["robot"]
+        cmd         = raw_env.command_manager.get_command("base_velocity")
+        v_xy_actual = robot.data.root_lin_vel_b[:, :2]
+        wz_actual   = robot.data.root_ang_vel_b[:, 2:3]
+        v_xy_cmd    = cmd[:, :2]
+        wz_cmd      = cmd[:, 2:3]
+
+        lin_track   = _tracking_exp(v_xy_actual, v_xy_cmd, std=math.sqrt(0.25))
+        ang_track   = _tracking_exp(wz_actual,   wz_cmd,   std=math.sqrt(0.25))
+        track_error = torch.norm(v_xy_actual - v_xy_cmd, dim=-1)
+
+        ep_steps       += 1
+        ep_lin_track   += lin_track
+        ep_ang_track   += ang_track
+        ep_track_error += track_error
+
+        if is_multi_trial:
+            ep_trial_steps       += 1
+            ep_trial_lin_track   += lin_track
+            ep_trial_ang_track   += ang_track
+            ep_trial_track_error += track_error
+
+        # ── Trial boundary detection ─────────────────────────────────────────
+        # _trial_boundary_this_step is True for envs that just completed a
+        # mid-episode trial (robot is still alive, KV cache kept, pose reset).
+        # This is NOT set for the final trial — that fires trial_count_complete
+        # and is handled in the episode-completion block below.
+        if is_multi_trial:
+            try:
+                boundary_ids = raw_env._trial_boundary_this_step.nonzero(
+                    as_tuple=False
+                ).flatten()
+            except AttributeError:
+                boundary_ids = torch.tensor([], dtype=torch.long, device=device)
+
+            for i in boundary_ids.tolist():
+                t     = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
+                steps = max(int(ep_trial_steps[i].item()), 1)
+                per_trial_completions[t].append((
+                    (ep_trial_lin_track[i]   / steps).item(),
+                    (ep_trial_ang_track[i]   / steps).item(),
+                    (ep_trial_track_error[i] / steps).item(),
+                ))
+                ep_trial_idx[i]          += 1
+                ep_trial_steps[i]         = 0
+                ep_trial_lin_track[i]     = 0
+                ep_trial_ang_track[i]     = 0
+                ep_trial_track_error[i]   = 0
+
+        # ── Episode completion ────────────────────────────────────────────────
+        done_ids = dones.nonzero(as_tuple=False).flatten()
+        if done_ids.numel() > 0 and episodes_done < num_episodes_target:
+            time_outs = infos.get(
+                "time_outs",
+                torch.zeros(num_envs, dtype=torch.bool, device=device),
+            )
+
+            for i in done_ids.tolist():
+                if episodes_done >= num_episodes_target:
+                    break
+
+                episodes_done += 1
+                is_fall = not bool(time_outs[i])
+
+                if is_fall:
+                    fall_count += 1
+                    if is_multi_trial:
+                        t = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
+                        per_trial_failures[t] += 1
+                else:
+                    success_count += 1
+                    if is_multi_trial:
+                        # Capture the last trial's metrics at episode completion
+                        # (final trial does not fire _trial_boundary_this_step).
+                        t     = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
+                        steps = max(int(ep_trial_steps[i].item()), 1)
+                        per_trial_completions[t].append((
+                            (ep_trial_lin_track[i]   / steps).item(),
+                            (ep_trial_ang_track[i]   / steps).item(),
+                            (ep_trial_track_error[i] / steps).item(),
+                        ))
+
+                steps = int(ep_steps[i].item())
+                ep_len_buf.append(steps)
+                lin_track_buf.append((ep_lin_track[i]   / max(steps, 1)).item())
+                ang_track_buf.append((ep_ang_track[i]   / max(steps, 1)).item())
+                track_error_buf.append((ep_track_error[i] / max(steps, 1)).item())
+
+                if episodes_done % 10 == 0:
+                    print(
+                        f"  Episodes: {episodes_done:3d}/{num_episodes_target}"
+                        f"  |  success: {success_count}/{episodes_done}"
+                        f"  ({100*success_count/episodes_done:.1f}%)"
+                    )
+
+            # Reset accumulators for done envs
+            ep_steps[done_ids]       = 0
+            ep_lin_track[done_ids]   = 0
+            ep_ang_track[done_ids]   = 0
+            ep_track_error[done_ids] = 0
+
+            if is_multi_trial:
+                ep_trial_idx[done_ids]         = 0
+                ep_trial_steps[done_ids]        = 0
+                ep_trial_lin_track[done_ids]    = 0
+                ep_trial_ang_track[done_ids]    = 0
+                ep_trial_track_error[done_ids]  = 0
+
+    # ── Build output ─────────────────────────────────────────────────────────
+    step_dt = raw_env.step_dt
+
+    mean_ep_len, std_ep_len = _stats(ep_len_buf)
+    mean_lin,    std_lin    = _stats(lin_track_buf)
+    mean_ang,    std_ang    = _stats(ang_track_buf)
+    mean_err,    std_err    = _stats(track_error_buf)
+    mean_ep_s = mean_ep_len * step_dt
+    std_ep_s  = std_ep_len  * step_dt
+
+    lines = []
+    lines.append("=" * 65)
+    lines.append("  OOD EVALUATION RESULTS  (3× DR ranges)")
+    lines.append("=" * 65)
+    lines.append(f"  Checkpoint     : {os.path.basename(resume_path)}")
+    lines.append(f"  Task           : {args_cli.task}")
+    lines.append(f"  Mode           : {mode_str}")
+    lines.append(f"  Total episodes : {num_episodes_target}")
+    lines.append("-" * 65)
+    lines.append(
+        f"  Success rate   : {100*success_count/num_episodes_target:6.1f} %"
+        f"  ({success_count}/{num_episodes_target} survived)"
+    )
+    lines.append(
+        f"  Fall rate      : {100*fall_count/num_episodes_target:6.1f} %"
+        f"  ({fall_count}/{num_episodes_target} fell)"
+    )
+    lines.append("-" * 65)
+    lines.append(
+        f"  Episode length : {mean_ep_s:6.2f} ± {std_ep_s:.2f} s"
+        f"  ({mean_ep_len:.0f} ± {std_ep_len:.0f} steps)"
+    )
+    lines.append(f"  Lin vel track  : {mean_lin:.4f} ± {std_lin:.4f}  (1.0 = perfect)")
+    lines.append(f"  Ang vel track  : {mean_ang:.4f} ± {std_ang:.4f}  (1.0 = perfect)")
+    lines.append(f"  Lin track err  : {mean_err:.4f} ± {std_err:.4f} m/s  (0.0 = perfect)")
+
+    if is_multi_trial:
+        lines.append("=" * 65)
+        lines.append("  PER-TRIAL BREAKDOWN  (in-context adaptation test)")
+        lines.append("  Survival↑ and TrackErr↓ across trials = TXL adapting")
+        lines.append("-" * 65)
+        lines.append(
+            f"  {'Trial':>5}  {'Attempted':>9}  {'Completed':>9}  {'Survival%':>9}"
+            f"  {'LinTrack':>8}  {'AngTrack':>8}  {'TrackErr':>8}"
+        )
+        lines.append("  " + "-" * 63)
+
+        for t in range(MAX_TRIALS):
+            n_comp     = len(per_trial_completions[t])
+            n_fail     = per_trial_failures[t]
+            n_attempted = n_comp + n_fail
+            if n_attempted == 0:
+                break
+
+            survival_pct = 100.0 * n_comp / n_attempted
+            if n_comp > 0:
+                m_lin = statistics.mean(x[0] for x in per_trial_completions[t])
+                m_ang = statistics.mean(x[1] for x in per_trial_completions[t])
+                m_err = statistics.mean(x[2] for x in per_trial_completions[t])
+            else:
+                m_lin = m_ang = m_err = float("nan")
+
+            lines.append(
+                f"  {t+1:>5}  {n_attempted:>9}  {n_comp:>9}  {survival_pct:>8.1f}%"
+                f"  {m_lin:>8.4f}  {m_ang:>8.4f}  {m_err:>8.4f}"
+            )
+
+    lines.append("=" * 65)
+
+    output = "\n".join(lines)
+    print("\n" + output)
+
+    # ── Save ─────────────────────────────────────────────────────────────────
+    save_dir    = os.path.join(os.path.dirname(resume_path), "ood_eval")
+    os.makedirs(save_dir, exist_ok=True)
+    result_path = os.path.join(save_dir, "results.txt")
+    with open(result_path, "w", encoding="utf-8") as f:
+        f.write(output + "\n")
+    print(f"\n[OOD-EVAL] Results saved to: {result_path}")
+
+    env.close()
+
+
+if __name__ == "__main__":
+    main()
+    simulation_app.close()

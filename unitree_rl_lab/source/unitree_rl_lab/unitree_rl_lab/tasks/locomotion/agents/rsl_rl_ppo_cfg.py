@@ -9,13 +9,15 @@ from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, R
 
 @configclass
 class BasePPORunnerCfg(RslRlOnPolicyRunnerCfg):
-    num_steps_per_env = 24
-    max_iterations = 50000
-    save_interval = 200
+    # MLP-optimal rollout length. TxlPPORunnerCfg overrides to 128 (seg_len requirement).
+    # Total step budget matched to TXL: 213 334 iters × 12 steps = 20 000 iters × 128 steps.
+    num_steps_per_env = 12
+    max_iterations = 213_334
+    save_interval = 500
     experiment_name = ""  # same as task name
     empirical_normalization = False
     policy = RslRlPpoActorCriticCfg(
-        init_noise_std=1.0,
+        init_noise_std=0.5,
         actor_hidden_dims=[512, 256, 128],
         critic_hidden_dims=[512, 256, 128],
         activation="elu",
@@ -24,11 +26,11 @@ class BasePPORunnerCfg(RslRlOnPolicyRunnerCfg):
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,
-        entropy_coef=0.01,
+        entropy_coef=0.02,
         num_learning_epochs=5,
-        num_mini_batches=4,
-        learning_rate=1.0e-3,
-        schedule="adaptive",
+        num_mini_batches=4,   # 512 envs × 12 steps / 4 = 1 536 samples per batch
+        learning_rate=1.0e-4,
+        schedule="fixed",
         gamma=0.99,
         lam=0.95,
         desired_kl=0.01,
@@ -79,9 +81,9 @@ class TxlPPORunnerCfg(BasePPORunnerCfg):
 
     # Must match seg_len — see comment in ActorCriticTxlCfg.
     num_steps_per_env = 128
+    max_iterations = 20_000
+    save_interval = 200
     policy: ActorCriticTxlCfg = ActorCriticTxlCfg()
-    # Transformers prefer smaller learning rates and slightly wider clipping
-    # than MLPs; tune once Block C lands and we can afford longer sequences.
 
     def __post_init__(self):
         super().__post_init__() if hasattr(super(), "__post_init__") else None
@@ -98,8 +100,17 @@ class TxlPPORunnerCfg(BasePPORunnerCfg):
         # With fixed LR=1e-4 the update size stays bounded throughout.
         self.algorithm.schedule = "fixed"
         self.algorithm.desired_kl = 0.01  # unused with fixed schedule; kept for logging
-        self.algorithm.num_mini_batches = 16
+        self.algorithm.num_mini_batches = 16  # 512 envs × 128 steps / 16 = 4 096 per batch
         self.algorithm.num_learning_epochs = 5
         self.algorithm.clip_param = 0.2
-        # Bump entropy bonus to prevent action noise from collapsing.
         self.algorithm.entropy_coef = 0.02
+
+
+@configclass
+class BaselinePPORunnerCfg(BasePPORunnerCfg):
+    """MLP baseline — same step budget as TXL: 20 000 iters × 128 steps/env."""
+
+    num_steps_per_env = 128
+    max_iterations = 20_000
+    save_interval = 200
+    experiment_name = "unitree_go2_velocity_baseline"
