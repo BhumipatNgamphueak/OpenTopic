@@ -18,14 +18,17 @@ ENV/
 *~
 .DS_Store
 
-# Training logs and checkpoints
-logs/
+# Outputs
 outputs/
 
 # Model checkpoints (large)
 *.pt
 *.ckpt
 *.pt.bak
+
+# Large auto-generated files in logs
+*.diff
+logs/rsl_rl/unitree_go2_velocity_txl/2026-04-17_11-01-44/
 
 # Claude AI memory
 .claude/
