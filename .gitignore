@@ -22,7 +22,7 @@ ENV/
 outputs/
 
 # Model checkpoints (large)
-*.pt
+
 *.ckpt
 *.pt.bak
 
