@@ -1,0 +1,25 @@
+=================================================================
+  OOD EVALUATION RESULTS  (3× DR ranges)
+=================================================================
+  Checkpoint     : model_19999.pt
+  Task           : Unitree-Go2-Velocity-TXL-OOD-2x
+  Mode           : Multi-trial / TXL
+  Total episodes : 30
+-----------------------------------------------------------------
+  Success rate   :   20.0 %  (6/30 survived)
+  Fall rate      :   80.0 %  (24/30 fell)
+-----------------------------------------------------------------
+  Episode length :   3.16 ± 2.85 s  (158 ± 142 steps)
+  Cum. reward    : +240.0 ± 372.9  ← use this as --isaac_*_1x / --isaac_*_2x
+  Lin vel track  : 0.5281 ± 0.3206  (1.0 = perfect)
+  Ang vel track  : 0.6220 ± 0.2519  (1.0 = perfect)
+  Lin track err  : 0.4809 ± 0.3199 m/s  (0.0 = perfect)
+=================================================================
+  PER-TRIAL BREAKDOWN  (in-context adaptation test)
+  Survival↑ and TrackErr↓ across trials = TXL adapting
+-----------------------------------------------------------------
+  Trial  Attempted  Completed  Survival%  LinTrack  AngTrack  TrackErr
+  ---------------------------------------------------------------
+      1         71         51      71.8%    0.8624    0.8648    0.1646
+      2         36         32      88.9%    0.8682    0.8698    0.1627
+=================================================================

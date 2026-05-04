@@ -147,10 +147,14 @@ def main():
 
     obs, _ = env.get_observations()
 
+    ep_reward      = torch.zeros(num_envs, device=device)
+    ep_reward_buf  = []
+
     while episodes_done < num_episodes_target:
         with torch.no_grad():
             actions = policy(obs)
-        obs, _, dones, infos = env.step(actions)
+        obs, rewards, dones, infos = env.step(actions)
+        ep_reward += rewards
 
         # ── Per-step metrics ─────────────────────────────────────────────────
         robot       = raw_env.scene["robot"]
@@ -237,6 +241,7 @@ def main():
 
                 steps = int(ep_steps[i].item())
                 ep_len_buf.append(steps)
+                ep_reward_buf.append(ep_reward[i].item())
                 lin_track_buf.append((ep_lin_track[i]   / max(steps, 1)).item())
                 ang_track_buf.append((ep_ang_track[i]   / max(steps, 1)).item())
                 track_error_buf.append((ep_track_error[i] / max(steps, 1)).item())
@@ -249,6 +254,7 @@ def main():
                     )
 
             # Reset accumulators for done envs
+            ep_reward[done_ids]      = 0
             ep_steps[done_ids]       = 0
             ep_lin_track[done_ids]   = 0
             ep_ang_track[done_ids]   = 0
@@ -265,6 +271,7 @@ def main():
     step_dt = raw_env.step_dt
 
     mean_ep_len, std_ep_len = _stats(ep_len_buf)
+    mean_rew,    std_rew    = _stats(ep_reward_buf)
     mean_lin,    std_lin    = _stats(lin_track_buf)
     mean_ang,    std_ang    = _stats(ang_track_buf)
     mean_err,    std_err    = _stats(track_error_buf)
@@ -293,6 +300,8 @@ def main():
         f"  Episode length : {mean_ep_s:6.2f} ± {std_ep_s:.2f} s"
         f"  ({mean_ep_len:.0f} ± {std_ep_len:.0f} steps)"
     )
+    lines.append(f"  Cum. reward    : {mean_rew:+.1f} ± {std_rew:.1f}"
+                 f"  ← use this as --isaac_*_1x / --isaac_*_2x")
     lines.append(f"  Lin vel track  : {mean_lin:.4f} ± {std_lin:.4f}  (1.0 = perfect)")
     lines.append(f"  Ang vel track  : {mean_ang:.4f} ± {std_ang:.4f}  (1.0 = perfect)")
     lines.append(f"  Lin track err  : {mean_err:.4f} ± {std_err:.4f} m/s  (0.0 = perfect)")

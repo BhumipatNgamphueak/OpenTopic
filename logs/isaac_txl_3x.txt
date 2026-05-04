@@ -1,0 +1,250 @@
+ERROR: ld.so: object '/usr/lib/x86_64-linux-gnu/libGLEW.so' from LD_PRELOAD cannot be preloaded (cannot open shared object file): ignored.
+[INFO][AppLauncher]: Loading experience file: /home/drl-68/IsaacLab/apps/isaaclab.python.headless.kit
+[Warning] [simulation_app.simulation_app] Modules: ['omni.kit_app'] were loaded before SimulationApp was started and might not be loaded correctly.
+[Warning] [simulation_app.simulation_app] Please check to make sure no extra omniverse or pxr modules are imported before the call to SimulationApp(...)
+Loading user config located at: '/home/drl-68/miniconda3/envs/env_isaaclab/lib/python3.10/site-packages/omni/data/Kit/Isaac-Sim/4.5/user.config.json'
+[Info] [carb] Logging to file: /home/drl-68/miniconda3/envs/env_isaaclab/lib/python3.10/site-packages/omni/logs/Kit/Isaac-Sim/4.5/kit_20260504_131242.log
+2026-05-04 06:12:42 [0ms] [Warning] [omni.kit.app.plugin] No crash reporter present, dumps uploading isn't available.
+2026-05-04 06:12:42 [96ms] [Warning] [omni.usd_config.extension] Enable omni.materialx.libs extension to use MaterialX
+ERROR: ld.so: object '/usr/lib/x86_64-linux-gnu/libGLEW.so' from LD_PRELOAD cannot be preloaded (cannot open shared object file): ignored.
+2026-05-04 06:12:42 [366ms] [Warning] [omni.datastore] OmniHub is inaccessible
+2026-05-04 06:12:43 [439ms] [Warning] [omni.isaac.dynamic_control] omni.isaac.dynamic_control is deprecated as of Isaac Sim 4.5. No action is needed from end-users.
+
+|---------------------------------------------------------------------------------------------|
+| Driver Version: 580.126.09    | Graphics API: Vulkan
+|=============================================================================================|
+| GPU | Name                             | Active | LDA | GPU Memory | Vendor-ID | LUID       |
+|     |                                  |        |     |            | Device-ID | UUID       |
+|     |                                  |        |     |            | Bus-ID    |            |
+|---------------------------------------------------------------------------------------------|
+| 0   | NVIDIA GeForce RTX 4070 Ti SUPER | Yes: 0 |     | 16376   MB | 10de      | 0          |
+|     |                                  |        |     |            | 2705      | fc05e21a.. |
+|     |                                  |        |     |            | 1         |            |
+|=============================================================================================|
+| OS: 22.04.5 LTS (Jammy Jellyfish) ubuntu, Version: 22.04.5, Kernel: 6.8.0-110-generic
+| XServer Vendor: The X.Org Foundation, XServer Version: 12101004 (1.21.1.4)
+| Processor: Intel(R) Core(TM) i5-14400F
+| Bare Metal Cores: 10 | Bare Metal Logical Cores: 20
+| Available Cores:  16 
+|---------------------------------------------------------------------------------------------|
+| Total Memory (MB): 31932 | Free Memory: 14413
+| Total Page/Swap (MB): 2047 | Free Page/Swap: 1801
+|---------------------------------------------------------------------------------------------|
+2026-05-04 06:12:49 [6,502ms] [Warning] [gpu.foundation.plugin] IOMMU is enabled.
+2026-05-04 06:12:49 [6,530ms] [Warning] [omni.kvdb.plugin] Disabling key-value database because another kit process is locking it
+[unitree_rl_lab] Patched rsl_rl OnPolicyRunner.__init__, PPO.process_env_step, and RolloutStorage.recurrent_mini_batch_generator for LocoFormer trial-aware GAE cutting + cross-trial backprop
+[unitree_rl_lab] Patched PPO.__init__ and PPO.update for mixed-precision (BF16) + ZeRO/fused-AdamW optimizer
+[INFO]: Parsing configuration from: unitree_rl_lab.tasks.locomotion.robots.go2.velocity_env_cfg:RobotOODEvalEnvCfg
+[INFO]: Parsing configuration from: unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlPPORunnerCfg
+[OOD-EVAL] Checkpoint : /home/drl-68/OpenTopic/logs/rsl_rl/unitree_go2_velocity_txl/model_19999.pt
+[OOD-EVAL] Task       : Unitree-Go2-Velocity-TXL-OOD
+[OOD-EVAL] Envs       : 50  |  Target episodes: 30
+2026-05-04 06:12:49 [6,756ms] [Warning] [isaaclab.envs.manager_based_env] Seed not set for the environment. The environment creation may not be deterministic.
+[INFO]: Base environment:
+	Environment device    : cuda:0
+	Environment seed      : None
+	Physics step-size     : 0.005
+	Rendering step-size   : 0.02
+	Environment step-size : 0.02
+[INFO] Generating terrains based on curriculum took : 0.009923 seconds
+[INFO]: Time taken for scene creation : 1.081246 seconds
+[INFO]: Scene manager:  <class InteractiveScene>
+	Number of environments: 50
+	Environment spacing   : 2.5
+	Source prim name      : /World/envs/env_0
+	Global prim paths     : ['/World/ground']
+	Replicate physics     : True
+[INFO]: Starting the simulation. This may take a few seconds. Please wait...
+[INFO]: Time taken for simulation start : 0.452940 seconds
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPreviewSurface.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdUVTexture.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float2.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float3.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float4.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_int.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_string.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_normal.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_point.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_vector.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_matrix.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+2026-05-04 06:12:51 [8,568ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdTransform2d.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+
+[INFO] Command Manager:  <CommandManager> contains 1 active terms.
++------------------------------------------------+
+|              Active Command Terms              |
++-------+---------------+------------------------+
+| Index | Name          |          Type          |
++-------+---------------+------------------------+
+|   0   | base_velocity | UniformVelocityCommand |
++-------+---------------+------------------------+
+
+[INFO] Event Manager:  <EventManager> contains 2 active terms.
++---------------------------------------+
+|  Active Event Terms in Mode: 'reset'  |
++--------+------------------------------+
+| Index  | Name                         |
++--------+------------------------------+
+|   0    | physics_material             |
+|   1    | randomize_base_mass          |
+|   2    | randomize_base_inertia       |
+|   3    | randomize_base_com           |
+|   4    | randomize_actuator_gains     |
+|   5    | base_external_force_torque   |
+|   6    | reset_base                   |
+|   7    | reset_robot_joints           |
+|   8    | sample_trial_schedule        |
++--------+------------------------------+
++---------------------------------------------------+
+|       Active Event Terms in Mode: 'interval'      |
++-------+-----------------+-------------------------+
+| Index | Name            | Interval time range (s) |
++-------+-----------------+-------------------------+
+|   0   | push_robot      |       (5.0, 10.0)       |
+|   1   | trial_step_hook |        (0.0, 0.0)       |
++-------+-----------------+-------------------------+
+
+[INFO] Recorder Manager:  <RecorderManager> contains 0 active terms.
++---------------------+
+| Active Recorder Terms |
++-----------+---------+
+|   Index   | Name    |
++-----------+---------+
++-----------+---------+
+
+[INFO] Action Manager:  <ActionManager> contains 1 active terms.
++-----------------------------------------+
+|     Active Action Terms (shape: 12)     |
++-------+---------------------+-----------+
+| Index | Name                | Dimension |
++-------+---------------------+-----------+
+|   0   | JointPositionAction |        12 |
++-------+---------------------+-----------+
+
+[INFO] Observation Manager: <ObservationManager> contains 2 groups.
++---------------------------------------------------------+
+| Active Observation Terms in Group: 'policy' (shape: (50,)) |
++-----------+---------------------------------+-----------+
+|   Index   | Name                            |   Shape   |
++-----------+---------------------------------+-----------+
+|     0     | base_lin_vel                    |    (3,)   |
+|     1     | base_ang_vel                    |    (3,)   |
+|     2     | projected_gravity               |    (3,)   |
+|     3     | velocity_commands               |    (3,)   |
+|     4     | joint_pos_rel                   |   (12,)   |
+|     5     | joint_vel_rel                   |   (12,)   |
+|     6     | last_action                     |   (12,)   |
+|     7     | trial_boundary                  |    (1,)   |
+|     8     | trial_progress                  |    (1,)   |
++-----------+---------------------------------+-----------+
++---------------------------------------------------------+
+| Active Observation Terms in Group: 'critic' (shape: (50,)) |
++-----------+---------------------------------+-----------+
+|   Index   | Name                            |   Shape   |
++-----------+---------------------------------+-----------+
+|     0     | base_lin_vel                    |    (3,)   |
+|     1     | base_ang_vel                    |    (3,)   |
+|     2     | projected_gravity               |    (3,)   |
+|     3     | velocity_commands               |    (3,)   |
+|     4     | joint_pos_rel                   |   (12,)   |
+|     5     | joint_vel_rel                   |   (12,)   |
+|     6     | last_action                     |   (12,)   |
+|     7     | trial_boundary                  |    (1,)   |
+|     8     | trial_progress                  |    (1,)   |
++-----------+---------------------------------+-----------+
+
+[INFO] Termination Manager:  <TerminationManager> contains 4 active terms.
++-----------------------------------------+
+|         Active Termination Terms        |
++-------+----------------------+----------+
+| Index | Name                 | Time Out |
++-------+----------------------+----------+
+|   0   | time_out             |   True   |
+|   1   | trial_count_complete |   True   |
+|   2   | base_contact         |  False   |
+|   3   | bad_orientation      |  False   |
++-------+----------------------+----------+
+
+[INFO] Reward Manager:  <RewardManager> contains 17 active terms.
++------------------------------------------+
+|           Active Reward Terms            |
++-------+-----------------------+----------+
+| Index | Name                  |   Weight |
++-------+-----------------------+----------+
+|   0   | alive                 |      1.0 |
+|   1   | track_lin_vel_xy      |      1.5 |
+|   2   | track_ang_vel_z       |     0.75 |
+|   3   | base_linear_velocity  |     -2.0 |
+|   4   | base_angular_velocity |    -0.05 |
+|   5   | joint_vel             |   -0.001 |
+|   6   | joint_acc             | -2.5e-07 |
+|   7   | joint_torques         |  -0.0002 |
+|   8   | action_rate           |     -0.1 |
+|   9   | dof_pos_limits        |    -10.0 |
+|   10  | energy                |   -2e-05 |
+|   11  | flat_orientation_l2   |     -2.5 |
+|   12  | joint_pos             |     -0.7 |
+|   13  | feet_air_time         |      0.1 |
+|   14  | air_time_variance     |     -1.0 |
+|   15  | feet_slide            |     -0.1 |
+|   16  | undesired_contacts    |       -1 |
++-------+-----------------------+----------+
+
+[INFO] Curriculum Manager:  <CurriculumManager> contains 1 active terms.
++---------------------------+
+|  Active Curriculum Terms  |
++--------+------------------+
+| Index  | Name             |
++--------+------------------+
+|   0    | terrain_levels   |
++--------+------------------+
+
+[INFO]: Completed setting up the environment...
+[ActorCriticTXL] actor-obs=50 critic-obs=50 actions=12 d_model=256 heads=8 layers=4 seg_len=128
+[AMP] Fused AdamW optimizer (single-GPU)
+[OOD-EVAL] Mode       : Multi-trial / TXL
+
+[OOD-EVAL] Running evaluation …
+-----------------------------------------------------------------
+  Episodes:  10/30  |  success: 0/10  (0.0%)
+  Episodes:  20/30  |  success: 0/20  (0.0%)
+  Episodes:  30/30  |  success: 0/30  (0.0%)
+
+=================================================================
+  OOD EVALUATION RESULTS  (3× DR ranges)
+=================================================================
+  Checkpoint     : model_19999.pt
+  Task           : Unitree-Go2-Velocity-TXL-OOD
+  Mode           : Multi-trial / TXL
+  Total episodes : 30
+-----------------------------------------------------------------
+  Success rate   :    0.0 %  (0/30 survived)
+  Fall rate      :  100.0 %  (30/30 fell)
+-----------------------------------------------------------------
+  Episode length :   0.74 ± 0.29 s  (37 ± 14 steps)
+  Cum. reward    : -38.2 ± 32.8  ← use this as --isaac_*_1x / --isaac_*_2x
+  Lin vel track  : 0.2113 ± 0.1805  (1.0 = perfect)
+  Ang vel track  : 0.4810 ± 0.2210  (1.0 = perfect)
+  Lin track err  : 0.8513 ± 0.3338 m/s  (0.0 = perfect)
+=================================================================
+  PER-TRIAL BREAKDOWN  (in-context adaptation test)
+  Survival↑ and TrackErr↓ across trials = TXL adapting
+-----------------------------------------------------------------
+  Trial  Attempted  Completed  Survival%  LinTrack  AngTrack  TrackErr
+  ---------------------------------------------------------------
+      1         30          0       0.0%       nan       nan       nan
+=================================================================
+
+[OOD-EVAL] Results saved to: /home/drl-68/OpenTopic/logs/rsl_rl/unitree_go2_velocity_txl/ood_eval/results.txt
