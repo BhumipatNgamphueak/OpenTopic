@@ -35,6 +35,13 @@ import torch
 import mujoco
 import mujoco.viewer
 
+try:
+    import imageio
+    import cv2 as _cv
+    HAS_VIDEO = True
+except ImportError:
+    HAS_VIDEO = False
+
 # ── Paths ─────────────────────────────────────────────────────────────────────
 SCRIPT_DIR   = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(os.path.dirname(SCRIPT_DIR))
@@ -146,7 +153,10 @@ def init_model_ids(m: mujoco.MjModel):
 # kp_scale      : stiffness_distribution_params = (0.85, 1.15)
 # kd_scale      : damping_distribution_params = (0.80, 1.20)
 # com_offset_m  : ±0.05 m per axis on base COM
-# delay_steps   : 1–2 policy steps (0.020–0.040 s)
+# delay_steps   : 0.5–2.5 policy steps — matches Isaac Lab delay_distribution_params=(0.5,2.5)
+# ext_force_n   : ±20 N per axis on base, mode=reset (fixed per episode) — Isaac base_external_force_torque
+# ext_torque_nm : ±1 Nm per axis on base, mode=reset
+# push_vel_ms   : ±0.5 m/s added to base qvel, mode=interval 5–10 s — Isaac push_robot
 _TRAIN = {
     "friction":       (0.50, 1.50),
     "mass_scale":     (0.90, 1.10),
@@ -154,7 +164,10 @@ _TRAIN = {
     "kp_scale":       (0.85, 1.15),
     "kd_scale":       (0.80, 1.20),
     "com_offset_m":   (-0.05, 0.05),
-    "delay_steps":    (1.0,   2.0),
+    "delay_steps":    (0.5,   2.5),    # was (1.0, 2.0); now matches Isaac Lab [0.5, 2.5]
+    "ext_force_n":    (-20.0, 20.0),   # N/axis on base body, fixed per episode
+    "ext_torque_nm":  (-1.0,  1.0),    # Nm/axis on base body, fixed per episode
+    "push_vel_ms":    (-0.5,  0.5),    # m/s impulse per axis, applied at intervals
 }
 
 
@@ -166,8 +179,8 @@ def _ood_range(lo, hi, s, lo_clip=None, hi_clip=None):
     return (lo2, hi2)
 
 
-def compute_dr_ranges(scale: float) -> dict:
-    return {
+def compute_dr_ranges(scale: float, ext_force_cap_n: float = None) -> dict:
+    ranges = {
         "friction":      _ood_range(*_TRAIN["friction"],      scale, lo_clip=0.10),
         "mass_scale":    _ood_range(*_TRAIN["mass_scale"],    scale, lo_clip=0.10),
         "inertia_scale": _ood_range(*_TRAIN["inertia_scale"], scale, lo_clip=0.10),
@@ -175,7 +188,13 @@ def compute_dr_ranges(scale: float) -> dict:
         "kd_scale":      _ood_range(*_TRAIN["kd_scale"],      scale, lo_clip=0.10),
         "com_offset_m":  _ood_range(*_TRAIN["com_offset_m"],  scale),
         "delay_steps":   _ood_range(*_TRAIN["delay_steps"],   scale, lo_clip=0.0),
+        "ext_force_n":   _ood_range(*_TRAIN["ext_force_n"],   scale),
+        "ext_torque_nm": _ood_range(*_TRAIN["ext_torque_nm"], scale),
+        "push_vel_ms":   _ood_range(*_TRAIN["push_vel_ms"],   scale),
     }
+    if ext_force_cap_n is not None:
+        ranges["ext_force_n"] = (-abs(ext_force_cap_n), abs(ext_force_cap_n))
+    return ranges
 
 
 def print_dr_table(scale: float):
@@ -367,7 +386,8 @@ class EpisodeDR:
       - delay_steps: integer action lag (1-2 policy steps at training scale)
     """
 
-    def __init__(self, m: mujoco.MjModel, nominal_masses: np.ndarray, scale: float):
+    def __init__(self, m: mujoco.MjModel, nominal_masses: np.ndarray, scale: float,
+                 ext_force_cap_n: float = None):
         self.m = m
         self.nominal_masses   = nominal_masses.copy()
         self.nominal_inertia  = m.body_inertia.copy()
@@ -375,19 +395,24 @@ class EpisodeDR:
         # Store nominal friction for all collision geoms so we can restore them.
         self.nominal_geom_friction = {gid: float(m.geom_friction[gid, 0])
                                        for gid in ALL_COLLISION_GEOM_IDS}
-        self.ranges = compute_dr_ranges(scale)
+        self.ranges = compute_dr_ranges(scale, ext_force_cap_n=ext_force_cap_n)
 
     def sample(self) -> dict:
         def uni(lo, hi): return float(np.random.uniform(lo, hi))
         r = self.ranges
+        f_lo, f_hi = r["ext_force_n"]
+        t_lo, t_hi = r["ext_torque_nm"]
         return {
-            "friction":      uni(*r["friction"]),
-            "mass_scale":    uni(*r["mass_scale"]),
-            "inertia_scale": uni(*r["inertia_scale"]),
-            "kp_scale":      uni(*r["kp_scale"]),
-            "kd_scale":      uni(*r["kd_scale"]),
-            "com_offset":    np.array([uni(*r["com_offset_m"]) for _ in range(3)]),
-            "delay_steps":   max(1, round(uni(*r["delay_steps"]))),
+            "friction":        uni(*r["friction"]),
+            "mass_scale":      uni(*r["mass_scale"]),
+            "inertia_scale":   uni(*r["inertia_scale"]),
+            "kp_scale":        uni(*r["kp_scale"]),
+            "kd_scale":        uni(*r["kd_scale"]),
+            "com_offset":      np.array([uni(*r["com_offset_m"]) for _ in range(3)]),
+            "delay_steps":     max(0, round(uni(*r["delay_steps"]))),
+            "ext_force":       np.array([uni(f_lo, f_hi) for _ in range(3)]),
+            "ext_torque":      np.array([uni(t_lo, t_hi) for _ in range(3)]),
+            "push_vel_range":  r["push_vel_ms"],   # (lo, hi) tuple for PushScheduler
         }
 
     def apply(self, params: dict):
@@ -422,6 +447,48 @@ class EpisodeDR:
             self.m.actuator_gainprm[i, 0] = KP_NOM
             self.m.actuator_biasprm[i, 1] = -KP_NOM
             self.m.actuator_biasprm[i, 2] = -KD_NOM
+
+    def apply_forces(self, d: mujoco.MjData, params: dict):
+        """Apply constant external force/torque to the base (Isaac Lab mode='reset')."""
+        d.xfrc_applied[BASE_BODY_ID, :3] = params["ext_force"]
+        d.xfrc_applied[BASE_BODY_ID, 3:] = params["ext_torque"]
+
+    def clear_forces(self, d: mujoco.MjData):
+        """Zero out all external forces on the base body."""
+        d.xfrc_applied[BASE_BODY_ID, :] = 0.0
+
+
+# ── Push scheduler ────────────────────────────────────────────────────────────
+
+PUSH_INTERVAL_S = (5.0, 10.0)   # seconds between push events (matches Isaac Lab push_robot)
+
+
+class PushScheduler:
+    """Random velocity impulses at random intervals matching Isaac Lab push_robot EventTerm.
+
+    mode='interval': a random (x, y) velocity is added to the base qvel at intervals
+    drawn uniformly from PUSH_INTERVAL_S. The per-push magnitude is drawn from vel_range.
+    The scheduler tracks a global step count so it fires correctly across trials.
+    """
+
+    def __init__(self, vel_range: tuple):
+        self.vel_range   = vel_range
+        self._next_step  = self._sample_interval()
+
+    def _sample_interval(self) -> int:
+        lo = int(PUSH_INTERVAL_S[0] / POLICY_DT)
+        hi = int(PUSH_INTERVAL_S[1] / POLICY_DT)
+        return int(np.random.randint(lo, hi + 1))
+
+    def step(self, d: mujoco.MjData, global_step: int):
+        if global_step >= self._next_step:
+            lo, hi = self.vel_range
+            d.qvel[0] += float(np.random.uniform(lo, hi))
+            d.qvel[1] += float(np.random.uniform(lo, hi))
+            self._next_step = global_step + self._sample_interval()
+
+    def reset_timer(self):
+        self._next_step = self._sample_interval()
 
 
 # ── Observation ───────────────────────────────────────────────────────────────
@@ -666,6 +733,130 @@ def is_done(m: mujoco.MjModel, d: mujoco.MjData,
     return False, ""
 
 
+# ── Video helpers ─────────────────────────────────────────────────────────────
+
+def _overlay(frame: np.ndarray, method: str, trial: int, num_trials: int,
+             step: int, max_steps: int, vx: float, cmd_vx: float,
+             reward: float, dr_scale: float) -> np.ndarray:
+    """Burn text info into a rendered frame (BGR→RGB handled by caller)."""
+    img = frame.copy()
+    label = method.upper()
+    trial_str = f"Trial {trial}/{num_trials}" if num_trials > 1 else "Single Trial"
+    progress  = int(20 * step / max(max_steps, 1))
+    bar       = "█" * progress + "░" * (20 - progress)
+
+    lines = [
+        f"{label}  |  DR×{dr_scale:.1f}",
+        f"{trial_str}  step {step}/{max_steps}",
+        f"[{bar}]",
+        f"vx {vx:+.2f} m/s  (cmd {cmd_vx:+.2f})",
+        f"reward {reward:+.1f}",
+    ]
+    y = 26
+    for line in lines:
+        _cv.putText(img, line, (10, y), _cv.FONT_HERSHEY_SIMPLEX,
+                    0.52, (0, 0, 0), 3, _cv.LINE_AA)
+        _cv.putText(img, line, (10, y), _cv.FONT_HERSHEY_SIMPLEX,
+                    0.52, (255, 255, 255), 1, _cv.LINE_AA)
+        y += 22
+    return img
+
+
+def record_video_episode(m, d, policy, method, device, dr,
+                          joint_perm, inv_joint_perm, vel_cmd,
+                          spawn_height, num_trials, trial_length_s,
+                          dr_scale, renderer, video_fps,
+                          random_init=False):
+    """Run one episode with offscreen rendering; returns list of RGB frames."""
+    policy_steps_per_frame = max(1, int(round(1.0 / (video_fps * POLICY_DT))))
+    max_steps       = int(MAX_EPISODE_S / POLICY_DT)
+    trial_max_steps = int(trial_length_s / POLICY_DT) if trial_length_s else max_steps
+
+    params = dr.sample()
+    dr.apply(params)
+    dr.apply_forces(d, params)
+    delay = params["delay_steps"]
+    push  = PushScheduler(params["push_vel_range"])
+    mujoco.mj_forward(m, d)
+
+    if method == "txl":
+        policy.actor_backbone.reset_context(1, torch.device(device), torch.float32)
+
+    null_action    = np.zeros(12, dtype=np.float32)
+    action_buf     = collections.deque([null_action.copy()] * (delay + 1), maxlen=delay + 1)
+    last_action_np = np.zeros(12, dtype=np.float32)
+
+    # tracking camera follows the base body
+    cam = mujoco.MjvCamera()
+    cam.type        = mujoco.mjtCamera.mjCAMERA_TRACKING
+    cam.trackbodyid = BASE_BODY_ID
+    cam.distance    = 2.5
+    cam.elevation   = -20
+    cam.azimuth     = 135
+
+    frames      = []
+    rs          = RewardState()
+    total_r     = 0.0
+    global_step = 0
+
+    for trial_idx in range(num_trials):
+        _reset_pose(m, d, spawn_height, randomize=random_init)
+        rs.reset()
+        step_in_trial = 0
+
+        with torch.no_grad():
+            while True:
+                is_boundary = (step_in_trial == 0 and trial_idx > 0)
+
+                if method == "txl":
+                    obs_np = get_obs_txl(d, vel_cmd, joint_perm, last_action_np,
+                                         step_in_trial, trial_max_steps,
+                                         is_trial_boundary=is_boundary)
+                else:
+                    obs_np = get_obs_baseline(d, vel_cmd, joint_perm, last_action_np)
+
+                obs_t    = torch.from_numpy(obs_np).unsqueeze(0).to(device)
+                action_t = policy.act_inference(obs_t) if method == "txl" else policy(obs_t)
+
+                action_np      = action_t.squeeze(0).cpu().numpy()
+                last_action_np = action_np.copy()
+                action_buf.appendleft(action_np.copy())
+                d.ctrl[:] = compute_target_q(action_buf[-1], inv_joint_perm)
+
+                for _ in range(DECIMATION):
+                    update_torque_speed_limits(m, d)
+                    mujoco.mj_step(m, d)
+
+                push.step(d, global_step + step_in_trial)
+                tau_applied = d.actuator_force.copy()
+                step_r = compute_step_reward(m, d, vel_cmd, action_np, tau_applied, rs)
+                total_r += step_r
+
+                # capture frame at video_fps rate
+                if step_in_trial % policy_steps_per_frame == 0:
+                    renderer.update_scene(d, camera=cam)
+                    px = renderer.render().copy()   # H×W×3 uint8 RGB
+                    R_b  = d.xmat[BASE_BODY_ID].reshape(3, 3)
+                    vx_b = float((R_b.T @ d.qvel[0:3])[0])
+                    px = _overlay(px, method, trial_idx + 1, num_trials,
+                                  step_in_trial, trial_max_steps,
+                                  vx_b, float(vel_cmd[0]), total_r, dr_scale)
+                    frames.append(px)
+
+                step_in_trial += 1
+                done, reason = is_done(m, d, step_in_trial, trial_max_steps)
+                if done:
+                    break
+
+        global_step += step_in_trial
+        print(f"  [trial {trial_idx+1}/{num_trials}] steps={step_in_trial}  reason={reason}")
+        if reason not in ("timeout",) and num_trials > 1:
+            break
+
+    dr.clear_forces(d)
+    return frames
+
+
 # ── Policy loaders ────────────────────────────────────────────────────────────
 
 class BaselineMLP(torch.nn.Module):
@@ -777,11 +968,14 @@ def _run_trial(m, d, policy, method, device,
                trial_max_steps, trial_idx,
                last_action_np, action_buf,
                rs: RewardState,
-               no_terminate=False):
+               no_terminate=False,
+               push_scheduler=None, global_step_offset=0):
     """Run one trial; returns (reward, steps, done_reason, last_action_np).
 
     joint_perm     : perm[il_idx] = mj_idx  — used for observations (IL order out).
     inv_joint_perm : inv[mj_idx]  = il_idx  — used for actions (MuJoCo ctrl in).
+    push_scheduler : PushScheduler instance (or None); receives global step index.
+    global_step_offset : total steps completed in prior trials this episode.
     """
     total_reward  = 0.0
     step_in_trial = 0
@@ -809,6 +1003,10 @@ def _run_trial(m, d, policy, method, device,
             for _ in range(DECIMATION):
                 update_torque_speed_limits(m, d)   # Go2HV velocity-dependent torque limits
                 mujoco.mj_step(m, d)
+
+            if push_scheduler is not None:
+                push_scheduler.step(d, global_step_offset + step_in_trial)
+
             tau_applied = d.actuator_force.copy()
 
             total_reward += compute_step_reward(m, d, vel_cmd, action_np, tau_applied, rs)
@@ -831,11 +1029,15 @@ def run_episode(m, d, policy, method, device, dr: EpisodeDR,
 
     if no_dr:
         dr.reset_to_nominal()
+        dr.clear_forces(d)
         delay = 1
+        push  = None
     else:
         params = dr.sample()
         dr.apply(params)
+        dr.apply_forces(d, params)
         delay = params["delay_steps"]
+        push  = PushScheduler(params["push_vel_range"])
     mujoco.mj_forward(m, d)
 
     if method == "txl":
@@ -848,6 +1050,7 @@ def run_episode(m, d, policy, method, device, dr: EpisodeDR,
     total_reward, total_steps = 0.0, 0
     per_trial_steps = []
     rs = RewardState()
+    global_step = 0
 
     for trial_idx in range(num_trials):
         _reset_pose(m, d, spawn_height, randomize=random_init)
@@ -860,7 +1063,9 @@ def run_episode(m, d, policy, method, device, dr: EpisodeDR,
             delay, joint_perm, inv_joint_perm, vel_cmd,
             trial_max_steps, trial_idx,
             last_action_np, action_buf, rs,
+            push_scheduler=push, global_step_offset=global_step,
         )
+        global_step  += steps
         total_reward += rew
         total_steps  += steps
         per_trial_steps.append(steps)
@@ -869,6 +1074,7 @@ def run_episode(m, d, policy, method, device, dr: EpisodeDR,
         if reason not in ("timeout",) and num_trials > 1:
             break
 
+    dr.clear_forces(d)
     return total_reward, total_steps, reason, per_trial_steps
 
 
@@ -883,6 +1089,9 @@ def main():
                         help="Path to MuJoCo scene XML (default: auto-detect)")
     parser.add_argument("--dr_scale",       type=float, default=2.0,
                         help="DR multiplier (1.0=training range, 2.0=OOD×2)")
+    parser.add_argument("--ext_force_cap_n", type=float, default=None,
+                        help="Override ext_force range to ±N regardless of dr_scale "
+                             "(e.g. 20.0 → ±20N at training level even during OOD eval)")
     parser.add_argument("--no_dr",          action="store_true",
                         help="Disable all DR; use nominal gains and no perturbations")
     parser.add_argument("--random_init",    action="store_true",
@@ -899,10 +1108,23 @@ def main():
                         help="Disable termination checks (viewer only)")
     parser.add_argument("--vel_x",          type=float, default=0.5,
                         help="Commanded forward velocity [m/s]")
+    parser.add_argument("--vel_y",          type=float, default=0.0,
+                        help="Commanded lateral velocity [m/s]")
+    parser.add_argument("--vel_yaw",        type=float, default=0.0,
+                        help="Commanded yaw rate [rad/s]")
     parser.add_argument("--seed",           type=int, default=42)
     parser.add_argument("--device",         type=str, default="cuda")
+    parser.add_argument("--video",          type=str, default=None,
+                        help="Save video to this path, e.g. videos/txl_ood2x.mp4")
+    parser.add_argument("--video_episodes", type=int, default=1,
+                        help="Number of episodes to record (concatenated into one video)")
+    parser.add_argument("--video_height",   type=int, default=480)
+    parser.add_argument("--video_width",    type=int, default=640)
+    parser.add_argument("--video_fps",      type=int, default=30)
     args = parser.parse_args()
 
+    if args.video and not HAS_VIDEO:
+        parser.error("--video requires imageio and cv2: pip install imageio[ffmpeg] opencv-python")
     if args.no_terminate and not args.render:
         parser.error("--no_terminate requires --render")
     if args.no_terminate:
@@ -940,8 +1162,11 @@ def main():
     print(f"[perm] inv_joint_perm: {inv_joint_perm.tolist()}\n")
 
     print_dr_table(args.dr_scale)
+    if args.ext_force_cap_n is not None:
+        print(f"[dr] ext_force_n overridden to ±{args.ext_force_cap_n:.1f} N "
+              f"(cap applied at dr_scale={args.dr_scale:.1f})")
     nominal_masses = m.body_mass.copy()
-    dr = EpisodeDR(m, nominal_masses, args.dr_scale)
+    dr = EpisodeDR(m, nominal_masses, args.dr_scale, ext_force_cap_n=args.ext_force_cap_n)
 
     policy = load_policy(args.method, args.checkpoint, device)
     print(f"[policy] loaded {args.method} | device={device}\n")
@@ -955,7 +1180,38 @@ def main():
         trial_length_s = None
     trial_max_steps = int(trial_length_s / POLICY_DT) if trial_length_s else max_steps
     success_thr = int(0.8 * trial_max_steps)
-    vel_cmd = np.array([args.vel_x, 0.0, 0.0], dtype=np.float32)
+    vel_cmd = np.array([args.vel_x, args.vel_y, args.vel_yaw], dtype=np.float32)
+
+    # ── Video recording path ──────────────────────────────────────────────────
+    if args.video:
+        os.makedirs(os.path.dirname(os.path.abspath(args.video)), exist_ok=True)
+        renderer = mujoco.Renderer(m, height=args.video_height, width=args.video_width)
+        all_frames: list[np.ndarray] = []
+        for ep in range(args.video_episodes):
+            print(f"\n[video] recording episode {ep+1}/{args.video_episodes} ...")
+            frames = record_video_episode(
+                m, d, policy, args.method, device, dr,
+                joint_perm, inv_joint_perm, vel_cmd,
+                spawn_h, args.num_trials, trial_length_s,
+                args.dr_scale, renderer, args.video_fps,
+                random_init=args.random_init,
+            )
+            all_frames.extend(frames)
+        renderer.close()
+        print(f"\n[video] saving {len(all_frames)} frames → {args.video}")
+        ext = os.path.splitext(args.video)[1].lower()
+        if ext == ".webm":
+            video_kwargs = dict(codec="libvpx-vp9",
+                                output_params=["-b:v", "0", "-crf", "33"])
+        else:
+            video_kwargs = dict(codec="libx264", quality=8,
+                                output_params=["-pix_fmt", "yuv420p"])
+        with imageio.get_writer(args.video, fps=args.video_fps, **video_kwargs) as writer:
+            for f in all_frames:
+                writer.append_data(f)
+        print(f"[video] saved: {args.video}  ({len(all_frames)/args.video_fps:.1f}s)")
+        dr.reset_to_nominal()
+        return
 
     ep_rewards, ep_lengths, ep_reasons = [], [], []
     all_trial_steps: list[list[int]] = []
@@ -974,11 +1230,15 @@ def main():
             for ep in range(args.num_episodes):
                 if args.no_dr:
                     dr.reset_to_nominal()
+                    dr.clear_forces(d)
                     delay = 1
+                    push  = None
                 else:
                     params = dr.sample()
                     dr.apply(params)
+                    dr.apply_forces(d, params)
                     delay = params["delay_steps"]
+                    push  = PushScheduler(params["push_vel_range"])
                 mujoco.mj_forward(m, d)
 
                 if args.method == "txl":
@@ -1026,6 +1286,10 @@ def main():
                                 update_torque_speed_limits(m, d)   # Go2HV velocity-dependent torque limits
                                 mujoco.mj_step(m, d)
                                 v.sync()
+
+                            if push is not None:
+                                push.step(d, ep_steps + step_in_trial)
+
                             tau_applied = d.actuator_force.copy()
 
                             step_r  = compute_step_reward(m, d, vel_cmd, action_np,

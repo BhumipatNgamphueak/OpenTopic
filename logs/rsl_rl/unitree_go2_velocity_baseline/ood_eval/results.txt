@@ -2,16 +2,21 @@
   OOD EVALUATION RESULTS  (3× DR ranges)
 =================================================================
   Checkpoint     : model_19999.pt
-  Task           : Unitree-Go2-Velocity-Baseline-OOD-2x
+  Task           : Unitree-Go2-Velocity-Baseline-OOD-2x-ExtCap20
   Mode           : Single-trial / MLP baseline
+  Vel command    : vx=+0.50 m/s  vy=+0.00 m/s  wz=+0.00 rad/s
   Total episodes : 30
 -----------------------------------------------------------------
-  Success rate   :   26.7 %  (8/30 survived)
-  Fall rate      :   73.3 %  (22/30 fell)
+  Success rate   :   70.0 %  (21/30 survived)
+  Fall rate      :   30.0 %  (9/30 fell)
 -----------------------------------------------------------------
-  Episode length :  10.05 ± 7.66 s  (503 ± 383 steps)
-  Cum. reward    : +866.1 ± 973.3  ← use this as --isaac_*_1x / --isaac_*_2x
-  Lin vel track  : 0.6286 ± 0.3071  (1.0 = perfect)
-  Ang vel track  : 0.6862 ± 0.2070  (1.0 = perfect)
-  Lin track err  : 0.4071 ± 0.3548 m/s  (0.0 = perfect)
+  Episode length :  16.86 ± 5.71 s  (843 ± 285 steps)
+  Cum. reward    : +2096.2 ± 819.8  ← use this as --isaac_*_1x / --isaac_*_2x
+  Cum. rew/step  : +2.3045 ± 0.7095  ← normalized (fair cross-task compare)
+  Last-trial rew : +2096.2 ± 819.8  survival=70.0%
+  Last-trial r/s : +2.3045 ± 0.7095  ← UNCONDITIONAL all episodes (includes failed last trials)
+  Cond. last r/s : +2.5539 ± 0.1273  ← survivors only N=21 (true adapted performance)
+  Lin vel track  : 0.8775 ± 0.1557  (1.0 = perfect)
+  Ang vel track  : 0.8797 ± 0.1064  (1.0 = perfect)
+  Lin track err  : 0.1588 ± 0.1373 m/s  (0.0 = perfect)
 =================================================================

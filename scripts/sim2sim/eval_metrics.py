@@ -123,8 +123,13 @@ def _run_trial_metrics(m, d, policy, method, device,
                        vel_cmd, trial_max_steps,
                        last_action, action_buf,
                        step_in_trial, trial_idx,
-                       foot_radius, rs):
-    """Run one trial; collect per-step metrics. Returns (trial_result_dict, last_action)."""
+                       foot_radius, rs,
+                       push_scheduler=None, global_step_offset=0):
+    """Run one trial; collect per-step metrics. Returns (trial_result_dict, last_action).
+
+    push_scheduler    : PushScheduler instance (or None); receives global step index.
+    global_step_offset: total steps completed in prior trials this episode.
+    """
 
     action_dq      = collections.deque(maxlen=3)
     contacts_hist  = []
@@ -161,6 +166,9 @@ def _run_trial_metrics(m, d, policy, method, device,
             for _ in range(s2s.DECIMATION):
                 s2s.update_torque_speed_limits(m, d)
                 mujoco.mj_step(m, d)
+
+            if push_scheduler is not None:
+                push_scheduler.step(d, global_step_offset + step)
 
             tau    = d.actuator_force.copy()
             reward = s2s.compute_step_reward(m, d, vel_cmd, action_np, tau, rs)
@@ -247,7 +255,9 @@ def run_episode(m, d, policy, method, device,
     """
     params = dr.sample()
     dr.apply(params)
+    dr.apply_forces(d, params)
     delay  = params["delay_steps"]
+    push   = s2s.PushScheduler(params["push_vel_range"])
     mujoco.mj_forward(m, d)
 
     if method == "txl":
@@ -282,6 +292,7 @@ def run_episode(m, d, policy, method, device,
             last_action, action_buf,
             step_offset, trial_idx,
             foot_radius, rs,
+            push_scheduler=push, global_step_offset=step_offset,
         )
         per_trial.append(trial_res)
         step_offset += trial_res["n_steps"]
@@ -290,6 +301,8 @@ def run_episode(m, d, policy, method, device,
         # Baseline: each trial is independent — continue even after a fall
         if method == "txl" and not trial_res["survived"] and trial_idx > 0:
             break
+
+    dr.clear_forces(d)
 
     # Aggregate across trials
     total_steps  = sum(t["n_steps"] for t in per_trial)
@@ -573,6 +586,58 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
                 lines.append(f"    Adaptation gain  trial {max_t} vs trial 1 : {total_gain:+.1f}%")
             lines.append("")
 
+    # ── Last-trial analysis ───────────────────────────────────────────────────
+    if has_txl:
+        sec("LAST-TRIAL ANALYSIS — TXL (fully adapted) vs Baseline")
+        lines.append("  For each episode: only the FINAL trial is scored.")
+        lines.append("  TXL last trial = maximum KV context (most adapted).")
+        lines.append("  Baseline last trial = Trial 5, fully reset (no memory, same DR params).")
+        lines.append("  Survival here = survived that single final trial (15 s window).")
+        lines.append("")
+
+        col = 22
+        lines.append(f"  {'Condition':<{col}} {'Last-trial#':>11} {'Reward':>12} {'Std':>10} "
+                     f"{'Survival%':>12}")
+        lines.append("  " + "-" * 70)
+
+        for dr_key, dr_label in (("1x", "1×DR"), ("2x", "2×DR")):
+            txl_res  = cond_results[f"txl_{dr_key}"]
+            base_res = cond_results[f"baseline_{dr_key}"]
+
+            # TXL: last trial index and metrics for each episode
+            txl_last_ti = [len(r["trial_rewards"]) for r in txl_res]   # which trial# (1-based)
+            txl_last_r  = [r["trial_rewards"][-1]  for r in txl_res]
+            txl_last_s  = [r["trial_survived"][-1] for r in txl_res]
+            txl_mu  = float(np.mean(txl_last_r))
+            txl_sd  = float(np.std(txl_last_r))
+            txl_sr  = sum(txl_last_s) / len(txl_last_s) * 100
+            # distribution of which trial was last
+            from collections import Counter
+            ti_dist = Counter(txl_last_ti)
+            ti_str  = "  ".join(f"T{t}:n={c}" for t, c in sorted(ti_dist.items()))
+
+            # Baseline: last trial (always Trial 5, independently reset each trial)
+            bas_last_r = [r["trial_rewards"][-1]  for r in base_res]
+            bas_last_s = [r["trial_survived"][-1] for r in base_res]
+            bas_mu = float(np.mean(bas_last_r))
+            bas_sd = float(np.std(bas_last_r))
+            bas_sr = sum(bas_last_s) / len(bas_last_s) * 100
+
+            delta_r  = txl_mu - bas_mu
+            pct_r    = (delta_r / abs(bas_mu)) * 100 if bas_mu != 0 else 0.0
+            delta_sr = txl_sr - bas_sr
+            winner   = "TXL" if delta_r > 0 else "Baseline"
+
+            lines.append(f"  --- {dr_label} ---")
+            lines.append(f"  {'TXL  last trial':<{col}} {ti_str}")
+            lines.append(f"  {'  reward / survival':<{col}} {'':>11} {txl_mu:>12.1f} "
+                         f"{txl_sd:>10.1f} {txl_sr:>11.1f}%  (n={len(txl_res)})")
+            lines.append(f"  {'Baseline Trial-5':<{col}} {'T5:n='+str(len(base_res)):>11} "
+                         f"{bas_mu:>12.1f} {bas_sd:>10.1f} {bas_sr:>11.1f}%  (n={len(base_res)})")
+            lines.append(f"  {'  Δ (TXL − Baseline)':<{col}} {'':>11} {delta_r:>+12.1f} "
+                         f"{'':>10} {delta_sr:>+11.1f}%  → {winner} {abs(pct_r):.1f}%")
+            lines.append("")
+
     # ── Slide 25: Behavior Metrics ────────────────────────────────────────────
     sec("SLIDE 25 — BEHAVIOR METRICS  (Conds 3 & 4 — MuJoCo only)")
 
@@ -679,6 +744,9 @@ def main():
                         help="Cond 3 DR scale (training range)")
     parser.add_argument("--dr_scale_ood",    type=float, default=2.0,
                         help="Cond 4 DR scale (OOD)")
+    parser.add_argument("--ext_force_cap_n", type=float, default=None,
+                        help="Override ext_force to ±N for OOD condition only "
+                             "(e.g. 20.0 → ±20N; isolates ext_force contribution)")
     parser.add_argument("--vel_x",           type=float, default=0.5)
 
     # Isaac Lab reference rewards (Conds 1 & 2)
@@ -758,7 +826,8 @@ def main():
             (args.dr_scale_train, "1x", 3),
             (args.dr_scale_ood,   "2x", 4),
         ]:
-            dr    = s2s.EpisodeDR(m, nominal_masses, dr_scale)
+            cap = args.ext_force_cap_n if dr_key == "2x" else None
+            dr  = s2s.EpisodeDR(m, nominal_masses, dr_scale, ext_force_cap_n=cap)
             label = f"Cond {cond_n} — {method.upper()} MuJoCo {dr_key.replace('x','×')}DR"
             cond_results[f"{method}_{dr_key}"] = run_condition(
                 m, d, policy, method, device,

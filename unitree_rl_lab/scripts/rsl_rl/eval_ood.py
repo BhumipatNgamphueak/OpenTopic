@@ -29,6 +29,12 @@ parser.add_argument("--num_envs", type=int, default=50)
 parser.add_argument("--num_episodes", type=int, default=100)
 parser.add_argument("--task", type=str, default="Unitree-Go2-Velocity-TXL-OOD")
 parser.add_argument("--disable_fabric", action="store_true", default=False)
+parser.add_argument("--vel_x",   type=float, default=0.5,
+                    help="Fixed forward velocity command [m/s] (default 0.5)")
+parser.add_argument("--vel_y",   type=float, default=0.0,
+                    help="Fixed lateral velocity command [m/s] (default 0.0)")
+parser.add_argument("--vel_yaw", type=float, default=0.0,
+                    help="Fixed yaw-rate command [rad/s] (default 0.0)")
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
@@ -82,9 +88,17 @@ def main():
     else:
         resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
 
+    # Fix velocity command to a single point (degenerate range = constant command).
+    # Matches MuJoCo eval which uses a fixed vx=0.5, vy=0, wz=0.
+    vx, vy, vyaw = args_cli.vel_x, args_cli.vel_y, args_cli.vel_yaw
+    env_cfg.commands.base_velocity.ranges.lin_vel_x = (vx,   vx)
+    env_cfg.commands.base_velocity.ranges.lin_vel_y = (vy,   vy)
+    env_cfg.commands.base_velocity.ranges.ang_vel_z = (vyaw, vyaw)
+
     print(f"[OOD-EVAL] Checkpoint : {resume_path}")
     print(f"[OOD-EVAL] Task       : {args_cli.task}")
     print(f"[OOD-EVAL] Envs       : {num_envs}  |  Target episodes: {num_episodes_target}")
+    print(f"[OOD-EVAL] Vel cmd    : vx={vx:+.2f} m/s  vy={vy:+.2f} m/s  wz={vyaw:+.2f} rad/s")
 
     env = gym.make(args_cli.task, cfg=env_cfg)
     if isinstance(env.unwrapped, DirectMARLEnv):
@@ -133,8 +147,8 @@ def main():
     # ── Per-trial accumulators (multi-trial mode only) ───────────────────────
     MAX_TRIALS = 15
     if is_multi_trial:
-        # per_trial_completions[t] — list of (lin, ang, err) for trials that
-        # finished naturally at trial slot t (0-indexed).
+        # per_trial_completions[t] — list of (lin, ang, err, rew) for trials
+        # that finished naturally at trial slot t (0-indexed).
         per_trial_completions = [[] for _ in range(MAX_TRIALS)]
         # per_trial_failures[t]   — number of falls that happened during trial t.
         per_trial_failures    = [0] * MAX_TRIALS
@@ -144,6 +158,13 @@ def main():
         ep_trial_lin_track   = torch.zeros(num_envs, device=device)
         ep_trial_ang_track   = torch.zeros(num_envs, device=device)
         ep_trial_track_error = torch.zeros(num_envs, device=device)
+        ep_trial_reward      = torch.zeros(num_envs, device=device)
+
+    # Per-episode last-trial buffers (all modes — for Baseline = only trial)
+    # reward/step normalises out the time difference: TXL trial≈15s, Baseline ep≈20s
+    last_trial_reward_buf   = []
+    last_trial_steps_buf    = []
+    last_trial_survived_buf = []
 
     obs, _ = env.get_observations()
 
@@ -178,6 +199,7 @@ def main():
             ep_trial_lin_track   += lin_track
             ep_trial_ang_track   += ang_track
             ep_trial_track_error += track_error
+            ep_trial_reward      += rewards
 
         # ── Trial boundary detection ─────────────────────────────────────────
         # _trial_boundary_this_step is True for envs that just completed a
@@ -199,12 +221,15 @@ def main():
                     (ep_trial_lin_track[i]   / steps).item(),
                     (ep_trial_ang_track[i]   / steps).item(),
                     (ep_trial_track_error[i] / steps).item(),
+                    ep_trial_reward[i].item(),
+                    steps,
                 ))
                 ep_trial_idx[i]          += 1
                 ep_trial_steps[i]         = 0
                 ep_trial_lin_track[i]     = 0
                 ep_trial_ang_track[i]     = 0
                 ep_trial_track_error[i]   = 0
+                ep_trial_reward[i]        = 0
 
         # ── Episode completion ────────────────────────────────────────────────
         done_ids = dones.nonzero(as_tuple=False).flatten()
@@ -224,20 +249,39 @@ def main():
                 if is_fall:
                     fall_count += 1
                     if is_multi_trial:
-                        t = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
+                        t          = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
+                        trial_steps = max(int(ep_trial_steps[i].item()), 1)
                         per_trial_failures[t] += 1
+                        last_trial_reward_buf.append(ep_trial_reward[i].item())
+                        last_trial_steps_buf.append(trial_steps)
+                        last_trial_survived_buf.append(False)
+                    else:
+                        ep_steps_i = max(int(ep_steps[i].item()), 1)
+                        last_trial_reward_buf.append(ep_reward[i].item())
+                        last_trial_steps_buf.append(ep_steps_i)
+                        last_trial_survived_buf.append(False)
                 else:
                     success_count += 1
                     if is_multi_trial:
                         # Capture the last trial's metrics at episode completion
                         # (final trial does not fire _trial_boundary_this_step).
-                        t     = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
-                        steps = max(int(ep_trial_steps[i].item()), 1)
+                        t          = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
+                        trial_steps = max(int(ep_trial_steps[i].item()), 1)
                         per_trial_completions[t].append((
-                            (ep_trial_lin_track[i]   / steps).item(),
-                            (ep_trial_ang_track[i]   / steps).item(),
-                            (ep_trial_track_error[i] / steps).item(),
+                            (ep_trial_lin_track[i]   / trial_steps).item(),
+                            (ep_trial_ang_track[i]   / trial_steps).item(),
+                            (ep_trial_track_error[i] / trial_steps).item(),
+                            ep_trial_reward[i].item(),
+                            trial_steps,
                         ))
+                        last_trial_reward_buf.append(ep_trial_reward[i].item())
+                        last_trial_steps_buf.append(trial_steps)
+                        last_trial_survived_buf.append(True)
+                    else:
+                        ep_steps_i = max(int(ep_steps[i].item()), 1)
+                        last_trial_reward_buf.append(ep_reward[i].item())
+                        last_trial_steps_buf.append(ep_steps_i)
+                        last_trial_survived_buf.append(True)
 
                 steps = int(ep_steps[i].item())
                 ep_len_buf.append(steps)
@@ -266,6 +310,7 @@ def main():
                 ep_trial_lin_track[done_ids]    = 0
                 ep_trial_ang_track[done_ids]    = 0
                 ep_trial_track_error[done_ids]  = 0
+                ep_trial_reward[done_ids]       = 0
 
     # ── Build output ─────────────────────────────────────────────────────────
     step_dt = raw_env.step_dt
@@ -285,6 +330,7 @@ def main():
     lines.append(f"  Checkpoint     : {os.path.basename(resume_path)}")
     lines.append(f"  Task           : {args_cli.task}")
     lines.append(f"  Mode           : {mode_str}")
+    lines.append(f"  Vel command    : vx={vx:+.2f} m/s  vy={vy:+.2f} m/s  wz={vyaw:+.2f} rad/s")
     lines.append(f"  Total episodes : {num_episodes_target}")
     lines.append("-" * 65)
     lines.append(
@@ -300,8 +346,42 @@ def main():
         f"  Episode length : {mean_ep_s:6.2f} ± {std_ep_s:.2f} s"
         f"  ({mean_ep_len:.0f} ± {std_ep_len:.0f} steps)"
     )
+    # ── Reward / step metrics ─────────────────────────────────────────────────
+    # cum_rps  : total-episode reward / total-episode steps  (all 30 episodes)
+    #            Normalises for episode-length differences (TXL multi-trial vs
+    #            Baseline single-trial).  Fair "overall" comparison.
+    # last_rps : last-trial reward / last-trial steps  (all 30, UNCONDITIONAL)
+    #            WARNING: for failed episodes the "last trial" is the falling
+    #            trial whose reward is near-zero or negative.  This drags the
+    #            mean below cum_rps even when per-trial conditional survival looks
+    #            good.  Use cond_last_rps for the true "after-adaptation" metric.
+    # cond_last_rps : last-trial r/s for SURVIVING episodes only (conditional).
+    #            This is the correct metric for "how well does TXL perform
+    #            AFTER in-context adaptation?".  For Baseline = same as cum_rps
+    #            (single trial, all survivors).
+    cum_rps_buf  = [r / max(s, 1) for r, s in zip(ep_reward_buf, ep_len_buf)]
+    last_rps_buf = [r / max(s, 1) for r, s in zip(last_trial_reward_buf,
+                                                    last_trial_steps_buf)]
+    cond_last_rps_buf = [r / max(s, 1) for r, s, ok in zip(
+        last_trial_reward_buf, last_trial_steps_buf, last_trial_survived_buf) if ok]
+
+    mean_cum_rps,  std_cum_rps  = _stats(cum_rps_buf)
+    mean_last_rps, std_last_rps = _stats(last_rps_buf)
+    mean_cond_rps, std_cond_rps = _stats(cond_last_rps_buf)
+    mean_last,     std_last     = _stats(last_trial_reward_buf)
+    n_surv = sum(last_trial_survived_buf)
+    last_surv_pct = 100.0 * n_surv / len(last_trial_survived_buf) if last_trial_survived_buf else 0.0
+
     lines.append(f"  Cum. reward    : {mean_rew:+.1f} ± {std_rew:.1f}"
                  f"  ← use this as --isaac_*_1x / --isaac_*_2x")
+    lines.append(f"  Cum. rew/step  : {mean_cum_rps:+.4f} ± {std_cum_rps:.4f}"
+                 f"  ← normalized (fair cross-task compare)")
+    lines.append(f"  Last-trial rew : {mean_last:+.1f} ± {std_last:.1f}"
+                 f"  survival={last_surv_pct:.1f}%")
+    lines.append(f"  Last-trial r/s : {mean_last_rps:+.4f} ± {std_last_rps:.4f}"
+                 f"  ← UNCONDITIONAL all episodes (includes failed last trials)")
+    lines.append(f"  Cond. last r/s : {mean_cond_rps:+.4f} ± {std_cond_rps:.4f}"
+                 f"  ← survivors only N={n_surv} (true adapted performance)")
     lines.append(f"  Lin vel track  : {mean_lin:.4f} ± {std_lin:.4f}  (1.0 = perfect)")
     lines.append(f"  Ang vel track  : {mean_ang:.4f} ± {std_ang:.4f}  (1.0 = perfect)")
     lines.append(f"  Lin track err  : {mean_err:.4f} ± {std_err:.4f} m/s  (0.0 = perfect)")
@@ -313,13 +393,13 @@ def main():
         lines.append("-" * 65)
         lines.append(
             f"  {'Trial':>5}  {'Attempted':>9}  {'Completed':>9}  {'Survival%':>9}"
-            f"  {'LinTrack':>8}  {'AngTrack':>8}  {'TrackErr':>8}"
+            f"  {'Rew/step':>9}  {'LinTrack':>8}  {'AngTrack':>8}  {'TrackErr':>8}"
         )
-        lines.append("  " + "-" * 63)
+        lines.append("  " + "-" * 75)
 
         for t in range(MAX_TRIALS):
-            n_comp     = len(per_trial_completions[t])
-            n_fail     = per_trial_failures[t]
+            n_comp      = len(per_trial_completions[t])
+            n_fail      = per_trial_failures[t]
             n_attempted = n_comp + n_fail
             if n_attempted == 0:
                 break
@@ -329,12 +409,13 @@ def main():
                 m_lin = statistics.mean(x[0] for x in per_trial_completions[t])
                 m_ang = statistics.mean(x[1] for x in per_trial_completions[t])
                 m_err = statistics.mean(x[2] for x in per_trial_completions[t])
+                m_rps = statistics.mean(x[3] / max(x[4], 1) for x in per_trial_completions[t])
             else:
-                m_lin = m_ang = m_err = float("nan")
+                m_lin = m_ang = m_err = m_rps = float("nan")
 
             lines.append(
                 f"  {t+1:>5}  {n_attempted:>9}  {n_comp:>9}  {survival_pct:>8.1f}%"
-                f"  {m_lin:>8.4f}  {m_ang:>8.4f}  {m_err:>8.4f}"
+                f"  {m_rps:>9.4f}  {m_lin:>8.4f}  {m_ang:>8.4f}  {m_err:>8.4f}"
             )
 
     lines.append("=" * 65)

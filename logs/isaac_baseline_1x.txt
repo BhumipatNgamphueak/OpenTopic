@@ -1,14 +1,12 @@
-ERROR: ld.so: object '/usr/lib/x86_64-linux-gnu/libGLEW.so' from LD_PRELOAD cannot be preloaded (cannot open shared object file): ignored.
 [INFO][AppLauncher]: Loading experience file: /home/drl-68/IsaacLab/apps/isaaclab.python.headless.kit
 [Warning] [simulation_app.simulation_app] Modules: ['omni.kit_app'] were loaded before SimulationApp was started and might not be loaded correctly.
 [Warning] [simulation_app.simulation_app] Please check to make sure no extra omniverse or pxr modules are imported before the call to SimulationApp(...)
 Loading user config located at: '/home/drl-68/miniconda3/envs/env_isaaclab/lib/python3.10/site-packages/omni/data/Kit/Isaac-Sim/4.5/user.config.json'
-[Info] [carb] Logging to file: /home/drl-68/miniconda3/envs/env_isaaclab/lib/python3.10/site-packages/omni/logs/Kit/Isaac-Sim/4.5/kit_20260504_133245.log
-2026-05-04 06:32:45 [0ms] [Warning] [omni.kit.app.plugin] No crash reporter present, dumps uploading isn't available.
-2026-05-04 06:32:45 [99ms] [Warning] [omni.usd_config.extension] Enable omni.materialx.libs extension to use MaterialX
-ERROR: ld.so: object '/usr/lib/x86_64-linux-gnu/libGLEW.so' from LD_PRELOAD cannot be preloaded (cannot open shared object file): ignored.
-2026-05-04 06:32:46 [358ms] [Warning] [omni.datastore] OmniHub is inaccessible
-2026-05-04 06:32:46 [438ms] [Warning] [omni.isaac.dynamic_control] omni.isaac.dynamic_control is deprecated as of Isaac Sim 4.5. No action is needed from end-users.
+[Info] [carb] Logging to file: /home/drl-68/miniconda3/envs/env_isaaclab/lib/python3.10/site-packages/omni/logs/Kit/Isaac-Sim/4.5/kit_20260505_111448.log
+2026-05-05 04:14:48 [0ms] [Warning] [omni.kit.app.plugin] No crash reporter present, dumps uploading isn't available.
+2026-05-05 04:14:48 [107ms] [Warning] [omni.usd_config.extension] Enable omni.materialx.libs extension to use MaterialX
+2026-05-05 04:14:48 [384ms] [Warning] [omni.datastore] OmniHub is inaccessible
+2026-05-05 04:14:48 [503ms] [Warning] [omni.isaac.dynamic_control] omni.isaac.dynamic_control is deprecated as of Isaac Sim 4.5. No action is needed from end-users.
 
 |---------------------------------------------------------------------------------------------|
 | Driver Version: 580.126.09    | Graphics API: Vulkan
@@ -27,60 +25,61 @@ ERROR: ld.so: object '/usr/lib/x86_64-linux-gnu/libGLEW.so' from LD_PRELOAD cann
 | Bare Metal Cores: 10 | Bare Metal Logical Cores: 20
 | Available Cores:  16 
 |---------------------------------------------------------------------------------------------|
-| Total Memory (MB): 31932 | Free Memory: 14583
-| Total Page/Swap (MB): 2047 | Free Page/Swap: 1801
+| Total Memory (MB): 31932 | Free Memory: 15369
+| Total Page/Swap (MB): 2047 | Free Page/Swap: 1481
 |---------------------------------------------------------------------------------------------|
-2026-05-04 06:32:52 [6,529ms] [Warning] [gpu.foundation.plugin] IOMMU is enabled.
-2026-05-04 06:32:52 [6,558ms] [Warning] [omni.kvdb.plugin] Disabling key-value database because another kit process is locking it
+2026-05-05 04:14:54 [6,368ms] [Warning] [gpu.foundation.plugin] IOMMU is enabled.
+2026-05-05 04:14:54 [6,389ms] [Warning] [omni.kvdb.plugin] Disabling key-value database because another kit process is locking it
 [unitree_rl_lab] Patched rsl_rl OnPolicyRunner.__init__, PPO.process_env_step, and RolloutStorage.recurrent_mini_batch_generator for LocoFormer trial-aware GAE cutting + cross-trial backprop
 [unitree_rl_lab] Patched PPO.__init__ and PPO.update for mixed-precision (BF16) + ZeRO/fused-AdamW optimizer
 [INFO]: Parsing configuration from: unitree_rl_lab.tasks.locomotion.robots.go2.velocity_env_cfg:RobotBaselinePlayEnvCfg
 [INFO]: Parsing configuration from: unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:BaselinePPORunnerCfg
 [OOD-EVAL] Checkpoint : /home/drl-68/OpenTopic/logs/rsl_rl/unitree_go2_velocity_baseline/model_19999.pt
 [OOD-EVAL] Task       : Unitree-Go2-Velocity-Baseline
-[OOD-EVAL] Envs       : 50  |  Target episodes: 30
-2026-05-04 06:32:52 [6,792ms] [Warning] [isaaclab.envs.manager_based_env] Seed not set for the environment. The environment creation may not be deterministic.
+[OOD-EVAL] Envs       : 20  |  Target episodes: 30
+[OOD-EVAL] Vel cmd    : vx=+0.50 m/s  vy=+0.00 m/s  wz=+0.00 rad/s
+2026-05-05 04:14:55 [6,623ms] [Warning] [isaaclab.envs.manager_based_env] Seed not set for the environment. The environment creation may not be deterministic.
 [INFO]: Base environment:
 	Environment device    : cuda:0
 	Environment seed      : None
 	Physics step-size     : 0.005
 	Rendering step-size   : 0.02
 	Environment step-size : 0.02
-[INFO] Generating terrains based on curriculum took : 0.001667 seconds
-[INFO]: Time taken for scene creation : 1.089965 seconds
+[INFO] Generating terrains based on curriculum took : 0.001645 seconds
+[INFO]: Time taken for scene creation : 1.079368 seconds
 [INFO]: Scene manager:  <class InteractiveScene>
-	Number of environments: 50
+	Number of environments: 20
 	Environment spacing   : 2.5
 	Source prim name      : /World/envs/env_0
 	Global prim paths     : ['/World/ground']
 	Replicate physics     : True
 [INFO]: Starting the simulation. This may take a few seconds. Please wait...
-[INFO]: Time taken for simulation start : 0.449511 seconds
-2026-05-04 06:32:54 [8,604ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPreviewSurface.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+[INFO]: Time taken for simulation start : 0.429781 seconds
+2026-05-05 04:14:56 [8,422ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPreviewSurface.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,604ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdUVTexture.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,422ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdUVTexture.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,604ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,422ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,604ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float2.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,422ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float2.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,604ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float3.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,422ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float3.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,605ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float4.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,422ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_float4.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,605ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_int.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,423ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_int.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,605ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_string.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,423ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_string.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,605ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_normal.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,423ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_normal.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,605ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_point.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,423ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_point.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,605ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_vector.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,423ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_vector.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,605ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_matrix.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,423ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdPrimvarReader_matrix.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
-2026-05-04 06:32:54 [8,605ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdTransform2d.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
+2026-05-05 04:14:56 [8,423ms] [Warning] [omni.usd] Warning: in GetNodeDiscoveryResults at line 136 of /builds/omniverse/usd-ci/USD/pxr/usd/usdShade/shaderDefUtils.cpp -- Unable to resolve info:sourceAsset </UsdTransform2d.info:mdl:sourceAsset> with value @UsdPreviewSurface.mdl@.
 
 [INFO] Command Manager:  <CommandManager> contains 1 active terms.
 +------------------------------------------------+
@@ -239,16 +238,21 @@ Critic MLP: Sequential(
   Checkpoint     : model_19999.pt
   Task           : Unitree-Go2-Velocity-Baseline
   Mode           : Single-trial / MLP baseline
+  Vel command    : vx=+0.50 m/s  vy=+0.00 m/s  wz=+0.00 rad/s
   Total episodes : 30
 -----------------------------------------------------------------
   Success rate   :  100.0 %  (30/30 survived)
   Fall rate      :    0.0 %  (0/30 fell)
 -----------------------------------------------------------------
   Episode length :  20.00 ± 0.00 s  (1000 ± 0 steps)
-  Cum. reward    : +2577.5 ± 130.1  ← use this as --isaac_*_1x / --isaac_*_2x
-  Lin vel track  : 0.9460 ± 0.0260  (1.0 = perfect)
-  Ang vel track  : 0.9262 ± 0.0437  (1.0 = perfect)
-  Lin track err  : 0.0989 ± 0.0322 m/s  (0.0 = perfect)
+  Cum. reward    : +2703.7 ± 89.3  ← use this as --isaac_*_1x / --isaac_*_2x
+  Cum. rew/step  : +2.7037 ± 0.0893  ← normalized (fair cross-task compare)
+  Last-trial rew : +2703.7 ± 89.3  survival=100.0%
+  Last-trial r/s : +2.7037 ± 0.0893  ← UNCONDITIONAL all episodes (includes failed last trials)
+  Cond. last r/s : +2.7037 ± 0.0893  ← survivors only N=30 (true adapted performance)
+  Lin vel track  : 0.9482 ± 0.0381  (1.0 = perfect)
+  Ang vel track  : 0.9627 ± 0.0192  (1.0 = perfect)
+  Lin track err  : 0.0977 ± 0.0387 m/s  (0.0 = perfect)
 =================================================================
 
 [OOD-EVAL] Results saved to: /home/drl-68/OpenTopic/logs/rsl_rl/unitree_go2_velocity_baseline/ood_eval/results.txt

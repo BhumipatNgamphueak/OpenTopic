@@ -1,4 +1,0 @@
-baseline_1x:   Cum. reward    : +2577.5 ± 130.1  ← use this as --isaac_*_1x / --isaac_*_2x
-baseline_2x:   Cum. reward    : +866.1 ± 973.3  ← use this as --isaac_*_1x / --isaac_*_2x
-txl_1x:   Cum. reward    : +2070.5 ± 1113.2  ← use this as --isaac_*_1x / --isaac_*_2x
-txl_2x:   Cum. reward    : +240.0 ± 372.9  ← use this as --isaac_*_1x / --isaac_*_2x

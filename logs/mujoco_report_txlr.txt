@@ -1,0 +1,162 @@
+==============================================================================
+  Sim2Sim Evaluation Report — GO2 Locomotion  (OpenTopic)
+==============================================================================
+  Generated        : 2026-05-05 09:57
+  Episodes/cond    : 30
+  T_success        : 10 s  (500 steps/trial)
+  Episode length   : 75 s  (5 trials × 15s each)
+  Baseline resets  : full reset each trial (no memory — fair baseline)
+  TXL resets       : pose only — KV cache persists (in-context adaptation)
+  Vel command      : vx=+0.50 m/s  vy=0.00  wz=0.00
+  Seed             : 42
+
+  4 TEST CONDITIONS:
+    Cond 1 — 1× DR in Isaac Lab   (reference, user-provided)
+    Cond 2 — 2× DR in Isaac Lab   (reference, user-provided)
+    Cond 3 — 1× DR in MuJoCo      (this script, dr_scale=1.0)
+    Cond 4 — 2× DR in MuJoCo      (this script, dr_scale=2.0)
+
+  Isaac Lab reference rewards:
+    Baseline  Cond1 (1×DR)=       N/A  Cond2 (2×DR)=       N/A
+    TXL       Cond1 (1×DR)=       N/A  Cond2 (2×DR)=       N/A
+==============================================================================
+
+------------------------------------------------------------------------------
+  SLIDE 23 — TASK SUCCESS CRITERIA
+------------------------------------------------------------------------------
+  Survival window T = 10 s  |  RMSE threshold < 0.30 m/s
+  Episode survival counts Cond 3 and 4 (MuJoCo) only.
+
+  Metric                   Baseline 1×DR     Baseline 2×DR      TXL     1×DR      TXL     2×DR
+  --------------------  ----------------  ----------------  ----------------  ----------------
+  Survival (≥80%)           100.0%  PASS       80.0%  PASS      100.0%  PASS       53.3%  FAIL
+  Vel RMSE (<0.30 m/s)       0.065  PASS       0.113  PASS       0.094  PASS       0.159  PASS
+
+  Episode outcomes (Success / Partial / Fail):
+    Baseline 1×DR     Success= 30  Partial=  0  Fail=  0
+    Baseline 2×DR     Success= 24  Partial=  6  Fail=  0
+    TXL     1×DR      Success= 30  Partial=  0  Fail=  0
+    TXL     2×DR      Success= 16  Partial= 12  Fail=  2
+
+------------------------------------------------------------------------------
+  SLIDE 24 — SIM2SIM RESULT METRICS  (Conds 1-4)
+------------------------------------------------------------------------------
+  Cumulative episode reward (mean ± std):
+    Baseline
+      Cond 3  MuJoCo 1×DR :     9831.2 ±   139.3
+      Cond 4  MuJoCo 2×DR :     8638.8 ±  1134.3
+    TXL
+      Cond 3  MuJoCo 1×DR :    10058.5 ±    88.6
+      Cond 4  MuJoCo 2×DR :     7519.8 ±  3002.7
+
+  Performance retention G(π) = reward_MuJoCo_1× / reward_Isaac_1× × 100%  [≥60%]
+    Baseline   G(π) = N/A  (no --isaac_baseline_1x provided)
+    TXL        G(π) = N/A  (no --isaac_txl_1x provided)
+
+  OOD gap = reward_Isaac_2× / reward_Isaac_1× × 100%  [≥70%]
+    Baseline   OOD gap = N/A  (need both --isaac_baseline_1x and --isaac_baseline_2x)
+    TXL        OOD gap = N/A  (need both --isaac_txl_1x and --isaac_txl_2x)
+
+  Combined gap = reward_MuJoCo_2× / reward_Isaac_1× × 100%  [≥40%]
+    Baseline   Combined = N/A  (no --isaac_baseline_1x provided)
+    TXL        Combined = N/A  (no --isaac_txl_1x provided)
+
+  Forward displacement — body-frame integrated vx × dt (mean ± std, m):
+    Baseline 1×DR     6.93 ± 0.19 m
+    Baseline 2×DR     6.65 ± 0.58 m
+    TXL     1×DR      6.23 ± 0.30 m
+    TXL     2×DR      5.29 ± 0.88 m
+
+------------------------------------------------------------------------------
+  TXL ADAPTATION ACROSS TRIALS  (Conds 3 & 4 — MuJoCo only)
+------------------------------------------------------------------------------
+  DR fixed per episode; KV cache persists across 5 trials.
+  Per-trial reward shows in-context adaptation.  Trial length = 15 s each.
+  Training config: Phase-2 tau=15 s, budget=135 s (velocity_env_cfg.py).
+
+  Cond 3 — 1×DR  (30 episodes × 5 trials):
+    Trial       Mean reward        Std    Survival%   vs Trial-1
+    -----    -------------- ---------- ------------ ------------
+    Trial 1           2010.3       17.0       100.0%                (n=30)
+    Trial 2           2012.5       18.9       100.0%         +0.1%  (n=30)
+    Trial 3           2011.3       17.8       100.0%         +0.1%  (n=30)
+    Trial 4           2011.8       20.3       100.0%         +0.1%  (n=30)
+    Trial 5           2012.6       18.3       100.0%         +0.1%  (n=30)
+    Adaptation gain  trial 5 vs trial 1 : +0.1%
+
+  Cond 4 — 2×DR  (30 episodes × 5 trials):
+    Trial       Mean reward        Std    Survival%   vs Trial-1
+    -----    -------------- ---------- ------------ ------------
+    Trial 1           1699.2      498.8        83.3%                (n=30)
+    Trial 2           1709.4      495.1        86.7%         +0.6%  (n=30)
+    Trial 3           1748.5      470.9        88.5%         +2.9%  (n=26)
+    Trial 4           1807.2      400.8        87.0%         +6.4%  (n=23)
+    Trial 5           1815.6      389.2        90.0%         +6.8%  (n=20)
+    Adaptation gain  trial 5 vs trial 1 : +6.8%
+
+
+------------------------------------------------------------------------------
+  LAST-TRIAL ANALYSIS — TXL (fully adapted) vs Baseline
+------------------------------------------------------------------------------
+  For each episode: only the FINAL trial is scored.
+  TXL last trial = maximum KV context (most adapted).
+  Baseline last trial = Trial 5, fully reset (no memory, same DR params).
+  Survival here = survived that single final trial (15 s window).
+
+  Condition              Last-trial#       Reward        Std    Survival%
+  ----------------------------------------------------------------------
+  --- 1×DR ---
+  TXL  last trial        T5:n=30
+    reward / survival                      2012.6       18.3       100.0%  (n=30)
+  Baseline Trial-5           T5:n=30       1965.0       30.2       100.0%  (n=30)
+    Δ (TXL − Baseline)                      +47.6                   +0.0%  → TXL 2.4%
+
+  --- 2×DR ---
+  TXL  last trial        T2:n=4  T3:n=3  T4:n=3  T5:n=20
+    reward / survival                      1477.1      649.2        60.0%  (n=30)
+  Baseline Trial-5           T5:n=30       1732.5      343.3        96.7%  (n=30)
+    Δ (TXL − Baseline)                     -255.4                  -36.7%  → Baseline 14.7%
+
+
+------------------------------------------------------------------------------
+  SLIDE 25 — BEHAVIOR METRICS  (Conds 3 & 4 — MuJoCo only)
+------------------------------------------------------------------------------
+  Metric                                    Mean±Std            Mean±Std            Mean±Std            Mean±Std
+                                       Baseline 1×DR       Baseline 2×DR        TXL     1×DR        TXL     2×DR
+  ------------------------------  ------------------  ------------------  ------------------  ------------------
+  Gait pattern adherence               0.4317±0.0508       0.3823±0.0648       0.3192±0.0561       0.2926±0.0770
+  Foot clearance error                 0.0006±0.0001       0.0010±0.0010       0.0005±0.0001       0.0013±0.0021
+  Foot slip rate (m/s)                 1.1015±0.1090       1.3165±0.2194       1.0599±0.1298       1.2601±0.2456
+  Torque smoothness                    0.2174±0.0303       0.4050±0.2139       0.2240±0.0523       0.6045±0.7838
+  Base height variance (m²)            0.0000±0.0000       0.0001±0.0001       0.0000±0.0000       0.0002±0.0003
+  Foot contact symmetry                0.2776±0.0718       0.1690±0.0948       0.1490±0.0720       0.0951±0.0811
+  Stride consistency var (m²)          0.0025±0.0075       0.0187±0.0233       0.0191±0.0308       0.0516±0.1121
+  Joint torque var (N²m²)             11.1319±0.9162      13.9202±3.7452      11.6887±0.8580      13.7361±4.3420
+
+  Metric definitions:
+    Gait adherence  : exp(-||m_stance-c_actual||²);  m_stance = closest {FL+RR or FR+RL}
+    Foot clearance  : Σ_feet (z_target-z_foot)²×|v_xy|; z_target=5cm; swing only
+    Foot slip rate  : mean ||v_foot|| at new contact events
+    Torque smooth   : ||a_t-2a_{t-1}+a_{t-2}||² (2nd difference)
+    Contact symmetry: fraction of steps FL/RR ≠ FR/RL (antiphase)
+    Stride consist  : Var(stride projected onto cmd dir)
+    Jt torque var   : mean Var(τ_j) over episode, across joints
+
+------------------------------------------------------------------------------
+  COMPARISON SUMMARY — Baseline vs TXL at Cond 3 (MuJoCo 1×DR)
+------------------------------------------------------------------------------
+  Metric                          Baseline 1×         TXL 1×    Δ(TXL-Base)   Winner
+  ------------------------------------------------------------------------
+  Cum. reward                       9831.2269     10058.4820      +227.2551      TXL
+  Vel RMSE                             0.0653         0.0937        +0.0285 Baseline
+  Fwd displacement                     6.9340         6.2258        -0.7082 Baseline
+  Gait adherence                       0.4317         0.3192        -0.1125 Baseline
+  Clearance error                      0.0006         0.0005        -0.0001      TXL
+  Foot slip                            1.1015         1.0599        -0.0415      TXL
+  Torque smooth                        0.2174         0.2240        +0.0066 Baseline
+  Base height var                      0.0000         0.0000        -0.0000      TIE
+  Contact symmetry                     0.2776         0.1490        -0.1286 Baseline
+  Jt torque var                       11.1319        11.6887        +0.5568 Baseline
+==============================================================================
+  Report saved to: /home/drl-68/OpenTopic/logs/mujoco_report_txlr.txt
+==============================================================================
