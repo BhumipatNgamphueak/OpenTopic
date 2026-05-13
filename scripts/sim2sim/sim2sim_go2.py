@@ -95,6 +95,7 @@ PHYSICS_DT  = 0.005   # 200 Hz — matches Isaac Lab sim.dt
 DECIMATION  = 4       # policy at 50 Hz (0.020 s / step)
 POLICY_DT   = PHYSICS_DT * DECIMATION   # 0.020 s
 
+MIN_BASE_HEIGHT = 0.25   # [m] fallen threshold
 MAX_EPISODE_S   = 20.0   # [s] default single-trial length
 
 FLOOR_GEOM_ID:        int = -1
@@ -186,10 +187,7 @@ def compute_dr_ranges(scale: float, ext_force_cap_n: float = None) -> dict:
         "kp_scale":      _ood_range(*_TRAIN["kp_scale"],      scale, lo_clip=0.10),
         "kd_scale":      _ood_range(*_TRAIN["kd_scale"],      scale, lo_clip=0.10),
         "com_offset_m":  _ood_range(*_TRAIN["com_offset_m"],  scale),
-        # delay_steps is NOT scaled with DR — Isaac OOD configs leave
-        # min_delay=1 / max_delay=2 unchanged from training, so the MuJoCo
-        # OOD condition keeps the same {1, 2}-step delay distribution.
-        "delay_steps":   _TRAIN["delay_steps"],
+        "delay_steps":   _ood_range(*_TRAIN["delay_steps"],   scale, lo_clip=0.0),
         "ext_force_n":   _ood_range(*_TRAIN["ext_force_n"],   scale),
         "ext_torque_nm": _ood_range(*_TRAIN["ext_torque_nm"], scale),
         "push_vel_ms":   _ood_range(*_TRAIN["push_vel_ms"],   scale),
@@ -505,26 +503,9 @@ def get_foot_contacts(m: mujoco.MjModel, d: mujoco.MjData) -> np.ndarray:
     return contacts
 
 
-# ── Observation noise (matches Isaac Lab ObsTerm noise levels) ────────────────
-# Applied in the raw (pre-scale) frame, mirroring Isaac Lab's
-# ObservationManager.compute() order: func → noise → clip → scale → history.
-# Values from velocity_env_cfg.py ObservationsCfg.PolicyCfg:
-#   base_lin_vel       Unoise(±0.1)         applied to raw m/s
-#   base_ang_vel       Unoise(±0.2)         applied to raw rad/s (then ×0.2)
-#   projected_gravity  Unoise(±0.05)        applied to raw unit-vec
-#   joint_pos_rel      Gnoise(σ=0.01)       applied to raw rad
-#   joint_vel_rel      Unoise(±1.5)         applied to raw rad/s (then ×0.05)
-OBS_NOISE_LIN_VEL_UNIFORM = 0.1
-OBS_NOISE_ANG_VEL_UNIFORM = 0.2
-OBS_NOISE_GRAVITY_UNIFORM = 0.05
-OBS_NOISE_JPOS_GAUSSIAN_STD = 0.01
-OBS_NOISE_JVEL_UNIFORM = 1.5
-
-
 def get_obs_baseline(d: mujoco.MjData, vel_cmd: np.ndarray,
                      joint_perm: np.ndarray,
-                     last_action: np.ndarray,
-                     apply_obs_noise: bool = False) -> np.ndarray:
+                     last_action: np.ndarray) -> np.ndarray:
     """
     48-dim baseline observation (no trial signals):
       [0:3)   base_lin_vel       (body frame, m/s)
@@ -534,48 +515,20 @@ def get_obs_baseline(d: mujoco.MjData, vel_cmd: np.ndarray,
       [12:24) joint_pos_rel      (12, relative to DEFAULT_JOINT_POS, rad)
       [24:36) joint_vel × 0.05   (12, rad/s scaled)
       [36:48) last_action        (12, previous policy output)
-
-    ``apply_obs_noise=True`` injects the same Unoise / Gnoise that Isaac
-    Lab applies at every step (also at eval — RobotPlayEnvCfg does not
-    disable observation noise).  Add noise in the RAW frame so it scales
-    consistently with the scaled obs (ang_vel × 0.2, joint_vel × 0.05).
     """
     R = d.xmat[BASE_BODY_ID].reshape(3, 3)
 
     q_joints    = d.qpos[7:19]
     qdot_joints = d.qvel[6:18]
 
-<<<<<<< HEAD
-    lin_vel_b_raw = R.T @ d.qvel[0:3]
-    ang_vel_b_raw = R.T @ d.qvel[3:6]
-    gravity_b     = R.T @ np.array([0.0, 0.0, -1.0])
-    joint_pos_r   = (q_joints - DEFAULT_JOINT_POS)[joint_perm]
-    joint_vel_raw = qdot_joints[joint_perm]
-
-    if apply_obs_noise:
-        lin_vel_b_raw = lin_vel_b_raw + np.random.uniform(
-            -OBS_NOISE_LIN_VEL_UNIFORM, OBS_NOISE_LIN_VEL_UNIFORM, 3)
-        ang_vel_b_raw = ang_vel_b_raw + np.random.uniform(
-            -OBS_NOISE_ANG_VEL_UNIFORM, OBS_NOISE_ANG_VEL_UNIFORM, 3)
-        gravity_b     = gravity_b + np.random.uniform(
-            -OBS_NOISE_GRAVITY_UNIFORM, OBS_NOISE_GRAVITY_UNIFORM, 3)
-        joint_pos_r   = joint_pos_r + np.random.normal(
-            0.0, OBS_NOISE_JPOS_GAUSSIAN_STD, 12)
-        joint_vel_raw = joint_vel_raw + np.random.uniform(
-            -OBS_NOISE_JVEL_UNIFORM, OBS_NOISE_JVEL_UNIFORM, 12)
-
-    ang_vel_b   = 0.2  * ang_vel_b_raw
-    joint_vel_r = 0.05 * joint_vel_raw
-=======
     lin_vel_b   = R.T @ d.qvel[0:3]
-    ang_vel_b   = 0.2 * d.qvel[3:6]
+    ang_vel_b   = 0.2 * (R.T @ d.qvel[3:6])
     gravity_b   = R.T @ np.array([0.0, 0.0, -1.0])
     joint_pos_r = (q_joints - DEFAULT_JOINT_POS)[joint_perm]
     joint_vel_r = 0.05 * qdot_joints[joint_perm]
->>>>>>> parent of 771ca2b (update)
 
     return np.concatenate([
-        lin_vel_b_raw, ang_vel_b, gravity_b, vel_cmd,
+        lin_vel_b, ang_vel_b, gravity_b, vel_cmd,
         joint_pos_r, joint_vel_r, last_action,
     ]).astype(np.float32)
 
@@ -584,19 +537,14 @@ def get_obs_txl(d: mujoco.MjData, vel_cmd: np.ndarray,
                 joint_perm: np.ndarray,
                 last_action: np.ndarray,
                 step_in_trial: int, trial_max_steps: int,
-                is_trial_boundary: bool = False,
-                apply_obs_noise: bool = False) -> np.ndarray:
+                is_trial_boundary: bool = False) -> np.ndarray:
     """
     50-dim TXL observation (48 baseline + 2 trial signals):
       [0:48)  same as get_obs_baseline
       [48]    trial_boundary  (1.0 at first step of each new trial, else 0.0)
       [49]    trial_progress  (step_in_trial / trial_max_steps, 0..1)
-
-    See ``get_obs_baseline`` for ``apply_obs_noise`` semantics.  Trial
-    flags are not noised (Isaac clip=(0, 1) with no Unoise/Gnoise).
     """
-    obs48 = get_obs_baseline(d, vel_cmd, joint_perm, last_action,
-                             apply_obs_noise=apply_obs_noise)
+    obs48 = get_obs_baseline(d, vel_cmd, joint_perm, last_action)
     trial_boundary = 1.0 if is_trial_boundary else 0.0
     trial_progress = float(step_in_trial) / float(max(trial_max_steps, 1))
     return np.concatenate([obs48, [trial_boundary, trial_progress]]).astype(np.float32)
@@ -660,11 +608,11 @@ def compute_step_reward(
     joint_pos              | -0.7     | stand_still_scale=5, threshold=0.3
     feet_slide             | -0.1     | foot body vel when in contact
     air_time_variance      | -1.0     | variance of air/contact timers
-    undesired_contacts     | -1.0     | hip + thigh body contact
+    undesired_contacts     | -1.0     | hip + thigh + calf body contact
     """
     R         = d.xmat[BASE_BODY_ID].reshape(3, 3)
     lin_vel_b = R.T @ d.qvel[0:3]
-    ang_vel_b = d.qvel[3:6]
+    ang_vel_b = R.T @ d.qvel[3:6]
     gravity_b = R.T @ np.array([0.0, 0.0, -1.0])
     joint_pos = d.qpos[7:19]
     joint_vel = d.qvel[6:18]
@@ -733,17 +681,18 @@ def compute_step_reward(
     for fi in range(4):
         if contact[fi] > 0.5:
             bid = LEG_BODY_IDS[fi][2]   # calf body
+            # d.cvel[bid, 3:6] is world-frame linear vel (matches body_lin_vel_w)
             r_slide -= 0.1 * float(np.linalg.norm(d.cvel[bid, 3:5]))
 
     # ── air_time_variance (-1.0) ──────────────────────────────────────────────
     ca    = np.clip(rs.foot_air_time, 0, 0.5)
     cc    = np.clip(rs.foot_con_time, 0, 0.5)
-    r_var = -1.0 * (float(np.var(ca)) + float(np.var(cc)))
+    r_var = -1.0 * (float(np.var(ca, ddof=1)) + float(np.var(cc, ddof=1)))
 
-    # ── undesired_contacts (-1.0, hip+thigh only) ─────────────────────────────
+    # ── undesired_contacts (-1.0, hip+thigh+calf) ────────────────────────────
     r_unc = 0.0
     for fi in range(4):
-        for part in range(2):   # 0=hip, 1=thigh
+        for part in range(3):   # 0=hip, 1=thigh, 2=calf
             bid = LEG_BODY_IDS[fi][part]
             if float(np.linalg.norm(d.cfrc_ext[bid, 3:6])) > 1.0:
                 r_unc -= 1.0
@@ -756,23 +705,15 @@ def compute_step_reward(
 # ── Termination ───────────────────────────────────────────────────────────────
 
 BAD_ORIENTATION_LIMIT = 1.2   # rad (~69°) — matches Isaac Lab TerminationsCfg.bad_orientation
-BASE_CONTACT_THRESHOLD = 100.0  # N — matches Isaac Lab TerminationsCfg.base_contact (illegal_contact threshold=100.0)
 
 def is_done(m: mujoco.MjModel, d: mujoco.MjData,
             step: int, max_steps: int) -> tuple[bool, str]:
-    """Termination predicates aligned with Isaac Lab TerminationsCfg.
-
-    Exactly the predicates Isaac Lab uses — no extra MuJoCo-side checks:
-      time_out         : step counter reaches the trial budget
-      bad_orientation  : tilt from upright > 1.2 rad (~69°)  [Isaac:limit_angle=1.2]
-      base_contact     : net contact force on the base body > 100 N
-                         [Isaac: illegal_contact threshold=100.0]
-    """
     if step >= max_steps:
         return True, "timeout"
 
-    # ── bad_orientation: tilt > 1.2 rad ─────────────────────────────────────
+    # bad_orientation: terminate when tilt from upright exceeds limit_angle=1.2 rad (~69°).
     # Matches Isaac Lab: acos(-projected_gravity_b[2]) > limit_angle
+    #   → -projected_gravity_b[2] < cos(1.2) ≈ 0.362
     #   → projected_gravity_b[2] > -cos(1.2) ≈ -0.362
     # Upright robot: gravity_b[2] = -1 (well below -0.362) → safe.
     R = d.xmat[BASE_BODY_ID].reshape(3, 3)
@@ -780,24 +721,16 @@ def is_done(m: mujoco.MjModel, d: mujoco.MjData,
     if gravity_b_z > -np.cos(BAD_ORIENTATION_LIMIT):
         return True, "bad_orientation"
 
-    # ── base_contact: net contact force on base body > 100 N ───────────────
-    # Matches Isaac Lab illegal_contact predicate.  Sums the magnitudes of all
-    # contact forces involving any geom on the base body (foot contacts excluded
-    # by virtue of being on foot bodies, not the base body).
-    base_force_norm = 0.0
-    for i in range(d.ncon):
-        c = d.contact[i]
-        g1, g2 = c.geom1, c.geom2
-        base_involved = (m.geom_bodyid[g1] == BASE_BODY_ID) or \
-                        (m.geom_bodyid[g2] == BASE_BODY_ID)
-        if not base_involved:
-            continue
-        force_buf = np.zeros(6, dtype=np.float64)
-        mujoco.mj_contactForce(m, d, i, force_buf)
-        base_force_norm += float(np.linalg.norm(force_buf[:3]))
-    if base_force_norm > BASE_CONTACT_THRESHOLD:
-        return True, "base_contact"
-
+    # if d.qpos[2] < MIN_BASE_HEIGHT:
+    #     return True, "fallen_height"
+    # for i in range(d.ncon):
+    #     c = d.contact[i]
+    #     g1, g2 = c.geom1, c.geom2
+    #     if g2 == FLOOR_GEOM_ID or g1 == FLOOR_GEOM_ID:
+    #         for g in (g1, g2):
+    #             if g != FLOOR_GEOM_ID and g not in FOOT_GEOM_IDS:
+    #                 if m.geom_bodyid[g] == BASE_BODY_ID:
+    #                     return True, "base_contact"
     return False, ""
 
 
@@ -918,8 +851,7 @@ def record_video_episode(m, d, policy, method, device, dr,
 
         global_step += step_in_trial
         print(f"  [trial {trial_idx+1}/{num_trials}] steps={step_in_trial}  reason={reason}")
-        if reason not in ("timeout",) and num_trials > 1:
-            break
+        # Do NOT break — all trials run regardless of falls.
 
     dr.clear_forces(d)
     return frames
@@ -994,22 +926,15 @@ def load_policy(method: str, checkpoint: str, device: str):
 # ── Pose reset ────────────────────────────────────────────────────────────────
 
 def _reset_pose(m: mujoco.MjModel, d: mujoco.MjData, spawn_height: float,
-                randomize: bool = False,
-                joint_vel_range: tuple[float, float] | None = None):
+                randomize: bool = False):
     """Reset robot to spawn pose.
 
-    Random XY position and yaw are always applied to match Isaac Lab's
-    reset_base EventTerm (pose_range x=±0.5m, y=±0.5m, yaw=±π).
+    With randomize=False (default eval mode): deterministic upright pose,
+    zero velocity, random XY position and yaw matching Isaac Lab's reset_base
+    EventTerm (pose_range x=±0.5m, y=±0.5m, yaw=±π).
 
-    ``joint_vel_range`` (default None) matches Isaac's reset_robot_joints
-    velocity_range: when set to e.g. (-1.0, 1.0), each joint qvel is drawn
-    independently from that uniform range at reset.  Pass this from the
-    eval loop to align trial-boundary resets with Isaac.
-
-    ``randomize=True`` is a legacy debug branch (used by older standalone
-    rollout scripts) that adds ±0.15 rad joint-position noise on top of the
-    velocity-range draw.  Isaac uses position_range=(1.0, 1.0), i.e. no
-    joint-position noise, so DO NOT set randomize=True for parity runs.
+    With randomize=True: additionally adds Isaac Lab-style joint position /
+    velocity noise for robustness testing.
     """
     mujoco.mj_resetData(m, d)
 
@@ -1027,20 +952,11 @@ def _reset_pose(m: mujoco.MjModel, d: mujoco.MjData, spawn_height: float,
     d.qpos[7:19] = DEFAULT_JOINT_POS
     d.qvel[:]    = 0.0
 
-    # Isaac-aligned joint-velocity noise at every reset (training default
-    # velocity_range=(-1.0, 1.0); reset_robot_joints fires both on episode
-    # reset AND on mid-episode trial-boundary resets via trial_step_hook).
-    if joint_vel_range is not None:
-        lo, hi = joint_vel_range
-        d.qvel[6:18] = np.random.uniform(lo, hi, 12)
-
     if randomize:
-        # Legacy: joint-position noise (NOT used by Isaac; kept for legacy
-        # standalone rollout tooling).  When joint_vel_range is also None,
-        # this branch falls back to its original ±1.0 rad/s qvel draw.
+        # Isaac Lab reset_robot_joints: position_range=(1.0,1.0) → no pos noise;
+        # velocity_range=(-1.0,1.0) → joint vel uniform in [-1,1] rad/s.
         d.qpos[7:19] += np.random.uniform(-0.15, 0.15, 12)
-        if joint_vel_range is None:
-            d.qvel[6:18] = np.random.uniform(-1.0, 1.0, 12)
+        d.qvel[6:18]  = np.random.uniform(-1.0, 1.0, 12)
 
     mujoco.mj_forward(m, d)
 
@@ -1154,9 +1070,9 @@ def run_episode(m, d, policy, method, device, dr: EpisodeDR,
         total_steps  += steps
         per_trial_steps.append(steps)
         print(f"  [trial {trial_idx+1}] done  steps={steps}  reason={reason}")
-
-        if reason not in ("timeout",) and num_trials > 1:
-            break
+        # Always continue to the next trial — pose reset happens at the top of
+        # the loop.  All num_trials trials are run regardless of falls so that
+        # every episode contributes to every trial's survival count (n=30 always).
 
     dr.clear_forces(d)
     return total_reward, total_steps, reason, per_trial_steps
@@ -1396,8 +1312,7 @@ def main():
 
                     ep_trials.append(step_in_trial)
                     ep_steps += step_in_trial
-                    if reason not in ("timeout",) and args.num_trials > 1:
-                        break
+                    # Do NOT break on fall — continue all trials for every episode.
 
                 ep_rewards.append(total_r)
                 ep_lengths.append(ep_steps)
