@@ -190,6 +190,38 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         # load previously trained model
         runner.load(resume_path)
 
+        # TXL warmup: the KV cache is runtime-only and starts empty after
+        # load. The trained policy expects ~seg_len steps of context, so
+        # without warmup it makes garbage decisions on cold cache, falls
+        # immediately, the cache resets on done, and the loop never escapes.
+        # Run a short rollout (no PPO update, no gradients) to populate the
+        # actor and critic caches before the first learning iteration. MLP
+        # policies have no such state, so this branch is a no-op for them.
+        policy = runner.alg.policy
+        if hasattr(policy, "actor_backbone") and hasattr(policy.actor_backbone, "_k_cache"):
+            warmup_steps = int(getattr(policy.actor_backbone, "seg_len", 128))
+            print(f"[INFO]: TXL warmup — {warmup_steps} rollout steps to populate KV cache")
+            obs, extras = runner.env.get_observations()
+            obs = obs.to(runner.device)
+            priv_type = runner.privileged_obs_type
+            if priv_type is not None:
+                priv_obs = extras["observations"].get(priv_type, obs).to(runner.device)
+            else:
+                priv_obs = obs
+            policy.eval()
+            with torch.inference_mode():
+                for _ in range(warmup_steps):
+                    actions = policy.act_inference(obs)
+                    _ = policy.evaluate(priv_obs)  # warm critic cache too
+                    obs, _, dones, infos = runner.env.step(actions.to(runner.env.device))
+                    obs = obs.to(runner.device)
+                    if priv_type is not None and "observations" in infos:
+                        priv_obs = infos["observations"].get(priv_type, obs).to(runner.device)
+                    else:
+                        priv_obs = obs
+                    policy.reset(dones)
+            policy.train()
+
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
     dump_yaml(os.path.join(log_dir, "params", "agent.yaml"), agent_cfg)

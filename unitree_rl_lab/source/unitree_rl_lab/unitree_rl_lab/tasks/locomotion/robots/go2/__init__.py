@@ -95,3 +95,100 @@ gym.register(
         "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlPPORunnerCfg",
     },
 )
+<<<<<<< HEAD
+
+# 2× OOD for TXL-Random (random trial schedule).
+gym.register(
+    id="Unitree-Go2-Velocity-TXL-Random-OOD-2x",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlRandomOOD2xEnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlRandomOOD2xEnvCfg",
+        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlPPORunnerCfg",
+    },
+)
+
+# ExtCap20 variants: 2× OOD with ext_force capped at training range ±20 N.
+gym.register(
+    id="Unitree-Go2-Velocity-Baseline-OOD-2x-ExtCap20",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotBaselineOOD2xExtCap20EnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotBaselineOOD2xExtCap20EnvCfg",
+        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:BaselinePPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="Unitree-Go2-Velocity-TXL-OOD-2x-ExtCap20",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotOODEval2xExtCap20EnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotOODEval2xExtCap20EnvCfg",
+        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="Unitree-Go2-Velocity-TXL-Random-OOD-2x-ExtCap20",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlRandomOOD2xExtCap20EnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlRandomOOD2xExtCap20EnvCfg",
+        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlPPORunnerCfg",
+    },
+)
+
+# ── Rough-field eval — 2-5 cm bumps, training-distribution DR ────────────────
+gym.register(
+    id="Unitree-Go2-Velocity-Baseline-RoughField",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotBaselineRoughFieldEnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotBaselineRoughFieldEnvCfg",
+        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:BaselinePPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="Unitree-Go2-Velocity-TXL-RoughField",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotRoughFieldEnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotRoughFieldEnvCfg",
+        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlPPORunnerCfg",
+    },
+)
+
+gym.register(
+    id="Unitree-Go2-Velocity-TXL-Random-RoughField",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlRandomRoughFieldEnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlRandomRoughFieldEnvCfg",
+        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlPPORunnerCfg",
+    },
+)
+
+# Extended training: TXL with 2×-equivalent DR + rough terrain + Phase-2 long
+# trials.  This is the additional ablation referenced in the report's
+# extra-experiment appendix.
+gym.register(
+    id="Unitree-Go2-Velocity-TXL-Hard",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlHardEnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlHardPlayEnvCfg",
+        "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlHardPPORunnerCfg",
+    },
+)
+=======
+>>>>>>> parent of 771ca2b (update)

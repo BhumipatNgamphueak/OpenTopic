@@ -2,14 +2,29 @@
   OOD EVALUATION RESULTS  (3× DR ranges)
 =================================================================
   Checkpoint     : model_19999.pt
-  Task           : Unitree-Go2-Velocity-Baseline-OOD-2x-ExtCap20
+  Task           : Unitree-Go2-Velocity-Baseline-OOD-2x
   Mode           : Single-trial / MLP baseline
+<<<<<<< HEAD
+  Vel command    : vx=+0.50 m/s  vy=+1.00 m/s  wz=+0.00 rad/s
+=======
   Vel command    : vx=+0.50 m/s  vy=+0.00 m/s  wz=+0.00 rad/s
+>>>>>>> parent of 771ca2b (update)
   Total episodes : 30
 -----------------------------------------------------------------
-  Success rate   :   70.0 %  (21/30 survived)
-  Fall rate      :   30.0 %  (9/30 fell)
+  Success rate   :   36.7 %  (11/30 survived)
+  Fall rate      :   63.3 %  (19/30 fell)
 -----------------------------------------------------------------
+<<<<<<< HEAD
+  Episode length :   9.22 ± 9.14 s  (461 ± 457 steps)
+  Cum. reward    : +546.2 ± 801.0  ← use this as --isaac_*_1x / --isaac_*_2x
+  Cum. rew/step  : -0.6783 ± 2.2628  ← normalized (fair cross-task compare)
+  Last-trial rew : +546.2 ± 801.0  survival=36.7%
+  Last-trial r/s : -0.6783 ± 2.2628  ← UNCONDITIONAL all episodes (includes failed last trials)
+  Cond. last r/s : +1.4645 ± 0.4299  ← survivors only N=11 (true adapted performance)
+  Lin vel track  : 0.5008 ± 0.2892  (1.0 = perfect)
+  Ang vel track  : 0.5612 ± 0.1841  (1.0 = perfect)
+  Lin track err  : 0.4874 ± 0.2831 m/s  (0.0 = perfect)
+=======
   Episode length :  16.86 ± 5.71 s  (843 ± 285 steps)
   Cum. reward    : +2096.2 ± 819.8  ← use this as --isaac_*_1x / --isaac_*_2x
   Cum. rew/step  : +2.3045 ± 0.7095  ← normalized (fair cross-task compare)
@@ -19,4 +34,5 @@
   Lin vel track  : 0.8775 ± 0.1557  (1.0 = perfect)
   Ang vel track  : 0.8797 ± 0.1064  (1.0 = perfect)
   Lin track err  : 0.1588 ± 0.1373 m/s  (0.0 = perfect)
+>>>>>>> parent of 771ca2b (update)
 =================================================================

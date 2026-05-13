@@ -60,6 +60,29 @@ from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 from unitree_rl_lab.assets.robots.unitree import UNITREE_GO2_CFG as ROBOT_CFG  # UnitreeActuatorCfg_Go2HV: torque-speed curve + delay
 from unitree_rl_lab.tasks.locomotion import mdp
 
+# Medium rough field — 5-10 cm random bumps, no curriculum. Used by the
+# *-RoughField eval tasks for cross-architecture terrain robustness comparison.
+ROUGH_FIELD_CFG = terrain_gen.TerrainGeneratorCfg(
+    size=(8.0, 8.0),
+    border_width=20.0,
+    num_rows=5,
+    num_cols=4,
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    use_cache=False,
+    sub_terrains={
+        "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
+            proportion=1.0,
+            noise_range=(0.05, 0.10),  # 5–10 cm bumps
+            noise_step=0.01,
+            border_width=0.25,
+        ),
+    },
+)
+
+
 COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
     size=(8.0, 8.0),
     border_width=20.0,
@@ -827,3 +850,258 @@ class RobotTxlRandomEnvCfg(RobotEnvCfg):
             "trial_length_s_range": (5.0, 15.0),
             "adaptation_budget_s_max": 135.0,
         }
+<<<<<<< HEAD
+
+
+@configclass
+class RobotTxlRandomOOD2xEnvCfg(RobotTxlRandomEnvCfg):
+    """2× OOD evaluation for TXL-Random: full 2× DR ranges + random trial schedule."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 100
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum = CurriculumCfg()
+        self.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+        self.events.physics_material.params["static_friction_range"] = (0.1, 2.0)
+        self.events.physics_material.params["dynamic_friction_range"] = (0.1, 2.0)
+        self.events.randomize_base_mass.params["mass_distribution_params"] = (0.8, 1.2)
+        self.events.randomize_base_inertia.params["scale_range"] = (0.6, 1.4)
+        self.events.randomize_base_com.params["x_range"] = (-0.10, 0.10)
+        self.events.randomize_base_com.params["y_range"] = (-0.10, 0.10)
+        self.events.randomize_base_com.params["z_range"] = (-0.10, 0.10)
+        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.70, 1.30)
+        self.events.randomize_actuator_gains.params["damping_distribution_params"] = (0.60, 1.40)
+        self.events.base_external_force_torque.params["force_range"] = (-40.0, 40.0)
+        self.events.base_external_force_torque.params["torque_range"] = (-2.0, 2.0)
+        self.events.push_robot.params["velocity_range"] = {"x": (-1.0, 1.0), "y": (-1.0, 1.0)}
+
+
+# ── ExtCap20 variants: 2× OOD but ext_force capped at training range ±20 N ────
+
+@configclass
+class RobotBaselineOOD2xExtCap20EnvCfg(RobotBaselineOOD2xEnvCfg):
+    """2× OOD for Baseline — ext_force held at training range ±20 N (all other DR at 2×)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.events.base_external_force_torque.params["force_range"] = (-20.0, 20.0)
+
+
+@configclass
+class RobotOODEval2xExtCap20EnvCfg(RobotOODEval2xEnvCfg):
+    """2× OOD for TXL — ext_force held at training range ±20 N (all other DR at 2×)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.events.base_external_force_torque.params["force_range"] = (-20.0, 20.0)
+
+
+@configclass
+class RobotTxlRandomOOD2xExtCap20EnvCfg(RobotTxlRandomOOD2xEnvCfg):
+    """2× OOD for TXL-Random — ext_force held at training range ±20 N (all other DR at 2×)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.events.base_external_force_torque.params["force_range"] = (-20.0, 20.0)
+
+
+# ── Rough-field eval — 2-5 cm bumps, training-distribution DR ─────────────────
+#
+# Same DR as training (1× scale). Only difference vs the in-distribution eval
+# tasks is the terrain: rough heightfield instead of cobblestone. Tests
+# terrain robustness in isolation.
+
+
+@configclass
+class RobotRoughFieldEnvCfg(RobotEnvCfg):
+    """TXL on rough field (2-5 cm bumps). Training-distribution DR."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 100
+        self.scene.terrain.terrain_generator = ROUGH_FIELD_CFG
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum = CurriculumCfg()
+        self.curriculum.terrain_levels = None  # type: ignore[assignment]
+        self.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+
+
+@configclass
+class RobotBaselineRoughFieldEnvCfg(RobotBaselineEnvCfg):
+    """MLP baseline on rough field. Training-distribution DR, single-trial."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 100
+        self.scene.terrain.terrain_generator = ROUGH_FIELD_CFG
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum = CurriculumCfg()
+        self.curriculum.terrain_levels = None  # type: ignore[assignment]
+        self.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+
+
+@configclass
+class RobotTxlRandomRoughFieldEnvCfg(RobotTxlRandomEnvCfg):
+    """TXL-Random on rough field. Training-distribution DR, random trial schedule."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 100
+        self.scene.terrain.terrain_generator = ROUGH_FIELD_CFG
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+        self.curriculum = CurriculumCfg()
+        self.curriculum.terrain_levels = None  # type: ignore[assignment]
+        self.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TXL-Hard — extended-DR + rough-terrain + longer trial budget training variant.
+# ─────────────────────────────────────────────────────────────────────────────
+# Combines four extensions vs. TXL-P12:
+#   (1) Wider DR — every physical-parameter range matches the current 2× OOD eval
+#       (friction [0.1, 2.0], mass [0.8, 1.2], inertia [0.6, 1.4], CoM ±0.10,
+#        stiffness [0.70, 1.30], damping [0.60, 1.40], ext_force ±40 N,
+#        ext_torque ±2.0 N·m, push velocity ±1.0 m/s in x, y AND z).
+#   (2) Rough terrain — three sub-terrains (flat / random_rough / boxes), with
+#       terrain_levels_vel curriculum enabled.
+#   (3) Additional DR axes — push velocity z (new), increased restitution
+#       range (was [0.0, 0.15] → [0.0, 0.30]), increased action delay range
+#       (was 1–2 → 1–3 policy steps).
+#   (4) Longer trial budget — Phase 2 τ = 20 s, U_max = 300 s, max 15 trials.
+#       Episode length cap raised from 155 s to 310 s.
+TXL_HARD_PHASE2_LENGTH_S: float = 20.0
+TXL_HARD_PHASE2_BUDGET_S: float = 300.0
+TXL_HARD_EPISODE_MAX_S: float = TXL_HARD_PHASE2_LENGTH_S * 15 + 10.0  # 310 s
+
+
+TXL_HARD_TERRAIN_CFG = terrain_gen.TerrainGeneratorCfg(
+    size=(8.0, 8.0),
+    border_width=20.0,
+    num_rows=10,
+    num_cols=20,
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    use_cache=False,
+    sub_terrains={
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.30),
+        "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
+            proportion=0.30,
+            noise_range=(0.01, 0.06),
+            noise_step=0.01,
+            border_width=0.25,
+        ),
+        "boxes": terrain_gen.MeshRandomGridTerrainCfg(
+            proportion=0.20,
+            grid_width=0.45,
+            grid_height_range=(0.05, 0.20),
+            platform_width=2.0,
+        ),
+        "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
+            proportion=0.20,
+            slope_range=(0.0, 0.4),
+            platform_width=2.0,
+            border_width=0.25,
+        ),
+    },
+)
+
+
+@configclass
+class RobotTxlHardEnvCfg(RobotEnvCfg):
+    """TXL training under extended (2×-equivalent) DR and a longer trial
+    budget.  This is the 'extra' training variant referenced in the report
+    appendix.  Differences vs. RobotEnvCfg (TXL-P12 training):
+
+    DR widened to match the 2× OOD eval ranges:
+        friction       [0.5, 1.5]  →  [0.1, 2.0]
+        mass scale     [0.9, 1.1]  →  [0.8, 1.2]
+        inertia scale  [0.8, 1.2]  →  [0.6, 1.4]
+        CoM offset     ±0.05 m     →  ±0.10 m
+        stiffness      [0.85,1.15] →  [0.70, 1.30]
+        damping        [0.80,1.20] →  [0.60, 1.40]
+        ext. force     ±20 N       →  ±40 N
+        ext. torque    ±1.0 N·m    →  ±2.0 N·m
+        push vel       ±0.5 m/s    →  ±1.0 m/s  (x, y, z — z is new)
+
+    Additional axes:
+        restitution    [0.0, 0.15] →  [0.0, 0.30]
+        action delay   1–2 steps   →  1–3 steps
+
+    Terrain: rough (4 sub-terrains: flat 30 % / random_rough 30 % / boxes
+    20 % / hf_pyramid_slope 20 %).  Rough-terrain physics is ≈ 12–18×
+    slower per iteration than flat — pair this config with --num_envs 512
+    to keep per-iter time tractable.
+
+    Trial schedule:
+        Phase 1 (iter 0–10 000):   τ = 5  s, U_max = 45  s
+        Phase 2 (iter 10 000+ ):  τ = 20 s, U_max = 300 s, max 15 trials
+        Episode length cap:       310 s
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        # ── (1) Wider DR — physical parameters at 2× eval ranges ────────────
+        self.events.physics_material.params["static_friction_range"]  = (0.1, 2.0)
+        self.events.physics_material.params["dynamic_friction_range"] = (0.1, 2.0)
+        self.events.physics_material.params["restitution_range"]      = (0.0, 0.30)
+        self.events.randomize_base_mass.params["mass_distribution_params"]      = (0.8, 1.2)
+        self.events.randomize_base_inertia.params["scale_range"]                = (0.6, 1.4)
+        self.events.randomize_base_com.params["x_range"]                        = (-0.10, 0.10)
+        self.events.randomize_base_com.params["y_range"]                        = (-0.10, 0.10)
+        self.events.randomize_base_com.params["z_range"]                        = (-0.10, 0.10)
+        self.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (0.70, 1.30)
+        self.events.randomize_actuator_gains.params["damping_distribution_params"]   = (0.60, 1.40)
+        self.events.base_external_force_torque.params["force_range"]   = (-40.0, 40.0)
+        self.events.base_external_force_torque.params["torque_range"]  = (-2.0, 2.0)
+        # (3) New axis — push velocity in z, in addition to x and y at 2× range
+        self.events.push_robot.params["velocity_range"] = {
+            "x": (-1.0, 1.0),
+            "y": (-1.0, 1.0),
+            "z": (-0.3, 0.3),
+        }
+
+        # ── (3) Extended action-delay range — 1–3 policy steps ──────────────
+        self.actions.JointPositionAction.min_delay = 1
+        self.actions.JointPositionAction.max_delay = 3
+
+        # ── (2) Rough terrain — ENABLED (4 sub-terrains: flat / random_rough
+        # / boxes / hf_pyramid_slope, defined in TXL_HARD_TERRAIN_CFG at the
+        # top of this file).  Rough-terrain physics is ~12-18× slower per
+        # iteration than flat — pair this with --num_envs 512 to keep the
+        # per-iter time tractable.
+        self.scene.terrain.terrain_generator = TXL_HARD_TERRAIN_CFG
+
+        # ── (4) Longer trial budget — Phase 2 extended to τ = 20 s, U = 300 s
+        self.events.sample_trial_schedule.params = {
+            "trial_length_s":          TRIAL_PHASE1_LENGTH_S,    # Phase 1 unchanged at 5 s
+            "adaptation_budget_s_max": TRIAL_PHASE1_BUDGET_S,    # Phase 1 unchanged at 45 s
+            "phase2_trial_length_s":   TXL_HARD_PHASE2_LENGTH_S, # 20 s (was 15 s)
+            "phase2_budget_s_max":     TXL_HARD_PHASE2_BUDGET_S, # 300 s (was 135 s)
+            "phase2_start_steps":      TRIAL_PHASE2_START_STEPS, # iter 10 000 (unchanged)
+        }
+        # Raise the Isaac Lab hard episode-length cap to accommodate longer Phase 2.
+        self.episode_length_s = TXL_HARD_EPISODE_MAX_S
+
+
+@configclass
+class RobotTxlHardPlayEnvCfg(RobotTxlHardEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.scene.terrain.terrain_generator.num_rows = 2
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+=======
+>>>>>>> parent of 771ca2b (update)

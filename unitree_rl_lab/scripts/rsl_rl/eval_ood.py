@@ -17,6 +17,7 @@ Usage:
 """Launch Isaac Sim first."""
 
 import argparse
+import json
 import math
 import os
 import statistics
@@ -35,6 +36,9 @@ parser.add_argument("--vel_y",   type=float, default=0.0,
                     help="Fixed lateral velocity command [m/s] (default 0.0)")
 parser.add_argument("--vel_yaw", type=float, default=0.0,
                     help="Fixed yaw-rate command [rad/s] (default 0.0)")
+parser.add_argument("--output_json", type=str, default=None,
+                    help="Path to write structured JSON results. "
+                         "If unset, falls back to <ckpt_dir>/ood_eval/results.json (gets overwritten on every run).")
 cli_args.add_rsl_rl_args(parser)
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
@@ -430,6 +434,93 @@ def main():
     with open(result_path, "w", encoding="utf-8") as f:
         f.write(output + "\n")
     print(f"\n[OOD-EVAL] Results saved to: {result_path}")
+
+    # ── Save JSON ─────────────────────────────────────────────────────────────
+    result_json = {
+        "checkpoint":   os.path.basename(resume_path),
+        "task":         args_cli.task,
+        "mode":         mode_str,
+        "is_multi_trial": is_multi_trial,
+        "vel_cmd":      [vx, vy, vyaw],
+        "num_episodes": num_episodes_target,
+        "success_rate": success_count / num_episodes_target,
+        "fall_rate":    fall_count    / num_episodes_target,
+        "episode_length": {
+            "mean_s": mean_ep_s, "std_s": std_ep_s,
+            "mean_steps": mean_ep_len, "std_steps": std_ep_len,
+        },
+        "cum_reward":   {"mean": mean_rew,      "std": std_rew},
+        "cum_rew_per_step": {"mean": mean_cum_rps, "std": std_cum_rps},
+        "last_trial_reward": {
+            "mean": mean_last, "std": std_last,
+            "survival_pct": last_surv_pct,
+        },
+        "last_trial_rps_unconditional": {"mean": mean_last_rps, "std": std_last_rps},
+        "last_trial_rps_conditional":   {
+            "mean": mean_cond_rps, "std": std_cond_rps, "n_survivors": n_surv,
+        },
+        "lin_vel_track": {"mean": mean_lin, "std": std_lin},
+        "ang_vel_track": {"mean": mean_ang, "std": std_ang},
+        "lin_track_err": {"mean": mean_err, "std": std_err},
+    }
+    if is_multi_trial:
+        trials_data = []
+        for t in range(MAX_TRIALS):
+            n_comp      = len(per_trial_completions[t])
+            n_fail      = per_trial_failures[t]
+            n_attempted = n_comp + n_fail
+            if n_attempted == 0:
+                break
+            m_lin = m_ang = m_err = m_rps = None
+            if n_comp > 0:
+                m_lin = statistics.mean(x[0] for x in per_trial_completions[t])
+                m_ang = statistics.mean(x[1] for x in per_trial_completions[t])
+                m_err = statistics.mean(x[2] for x in per_trial_completions[t])
+                m_rps = statistics.mean(x[3] / max(x[4], 1) for x in per_trial_completions[t])
+            trials_data.append({
+                "trial":         t + 1,
+                "attempted":     n_attempted,
+                "completed":     n_comp,
+                "survival_rate": n_comp / n_attempted,
+                "rew_per_step":  m_rps,
+                "lin_track":     m_lin,
+                "ang_track":     m_ang,
+                "track_err":     m_err,
+            })
+        result_json["trials"] = trials_data
+
+    # ── Raw per-episode arrays (preserved for downstream statistical analysis) ──
+    # Lets us do bootstrap CIs, paired t-tests, histograms, etc. without re-running.
+    result_json["raw"] = {
+        "episode_reward":          ep_reward_buf,
+        "episode_steps":           ep_len_buf,
+        "episode_lin_track":       lin_track_buf,
+        "episode_ang_track":       ang_track_buf,
+        "episode_track_error":     track_error_buf,
+        "last_trial_reward":       last_trial_reward_buf,
+        "last_trial_steps":        last_trial_steps_buf,
+        "last_trial_survived":     last_trial_survived_buf,
+    }
+    if is_multi_trial:
+        # per_trial_completions[t] = list of (lin, ang, err, rew, steps) tuples for trials
+        # that finished at slot t. Save as list-of-lists keyed by trial index.
+        result_json["raw"]["per_trial_completions"] = [
+            [list(x) for x in per_trial_completions[t]]
+            for t in range(MAX_TRIALS) if per_trial_completions[t] or per_trial_failures[t]
+        ]
+        result_json["raw"]["per_trial_failures"] = [
+            per_trial_failures[t]
+            for t in range(MAX_TRIALS) if per_trial_completions[t] or per_trial_failures[t]
+        ]
+
+    if args_cli.output_json:
+        json_path = args_cli.output_json
+        os.makedirs(os.path.dirname(os.path.abspath(json_path)) or ".", exist_ok=True)
+    else:
+        json_path = os.path.join(save_dir, "results.json")
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(result_json, f, indent=2)
+    print(f"[OOD-EVAL] JSON saved to:    {json_path}")
 
     env.close()
 

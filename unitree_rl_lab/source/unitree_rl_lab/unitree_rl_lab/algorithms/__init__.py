@@ -9,3 +9,4 @@ Mixed-precision (AMP) and ZeRO-style optimizer patches are applied by
 
 from . import ppo_patches  # noqa: F401
 from . import amp_patches  # noqa: F401
+from . import runner_patches  # noqa: F401

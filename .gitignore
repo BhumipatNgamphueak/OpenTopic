@@ -37,3 +37,11 @@ logs/rsl_rl/unitree_go2_velocity_txl/2026-04-17_11-01-44/
 *.npz
 *.csv
 *.bag
+*.pt
+/logs/rsl_rl
+/logs/_archive_broken_txl_p1
+/logs/_archive_legacy_txl
+/logs/isaac/ood_velocity
+/logs/isaac/rough_field_2to5cm
+*.txt
+*.json

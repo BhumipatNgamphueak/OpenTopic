@@ -107,6 +107,27 @@ class TxlPPORunnerCfg(BasePPORunnerCfg):
 
 
 @configclass
+class TxlHardPPORunnerCfg(TxlPPORunnerCfg):
+    """PPO runner for the TXL-Hard extended training variant.
+
+    Inherits all TXL hyperparameters from TxlPPORunnerCfg.  Differences from
+    TxlPPORunnerCfg:
+    * ``experiment_name`` so checkpoints land in their own directory.
+    * ``num_mini_batches`` raised from 16 to 32 to halve the per-minibatch GPU
+      activation footprint.  Rough-terrain training has higher Isaac Sim
+      memory cost, so the same per-iter budget must fit in less GPU memory.
+    The training-environment changes (wider DR, rough terrain, longer Phase-2
+    trials) are applied by RobotTxlHardEnvCfg in velocity_env_cfg.py.
+    """
+
+    experiment_name = "unitree_go2_velocity_txl_hard"
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.algorithm.num_mini_batches = 32  # halve per-minibatch activations
+
+
+@configclass
 class BaselinePPORunnerCfg(BasePPORunnerCfg):
     """MLP baseline — same step budget as TXL: 20 000 iters × 128 steps/env."""
 
