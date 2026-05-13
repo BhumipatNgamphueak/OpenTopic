@@ -8,9 +8,16 @@ eval_metrics.py — 4-Condition Sim2Sim Experiment (100 episodes per condition)
   Cond 4 : 2× DR in MuJoCo     — this script runs 100 episodes at dr_scale=2.0
 
 Fair test design (same total episode time for Baseline and TXL):
-  Baseline : 1 trial  × episode_length_s  (default 45 s)
-  TXL      : num_trials × trial_length_s  (default 3 × 15 s = 45 s)
+  Baseline : N_trials × trial_length_s   (full reset between trials — no memory)
+  TXL      : N_trials × trial_length_s   (pose reset only, KV cache persists)
   trial_length_s = 15 s  matches training Phase-2 tau (velocity_env_cfg.py).
+
+  N_trials default = args.num_trials (e.g. 3).  When --random_trial_schedule
+  is set, N_trials is resampled each episode to match Isaac training:
+      u ~ Uniform(0, U_max);  N_trials = floor(u/tau) + 1
+  With Phase-2 defaults (tau=15s, U_max=135s) this yields N_trials uniform on
+  {1,…,9}.  The same draw is shared between baseline_1x and txl_1x (and 2× DR
+  likewise) so the comparison stays paired.
 
 TXL adaptation check (matching training):
   DR is held FIXED across all trials within one episode (same as training).
@@ -34,6 +41,7 @@ Usage:
 import argparse
 import collections
 import datetime
+import json
 import math
 import os
 import sys
@@ -152,9 +160,11 @@ def _run_trial_metrics(m, d, policy, method, device,
             if method == "txl":
                 obs_np = s2s.get_obs_txl(d, vel_cmd, joint_perm, last_action,
                                          step, trial_max_steps,
-                                         is_trial_boundary=(trial_idx > 0 and step == 0))
+                                         is_trial_boundary=(trial_idx > 0 and step == 0),
+                                         apply_obs_noise=True)
             else:
-                obs_np = s2s.get_obs_baseline(d, vel_cmd, joint_perm, last_action)
+                obs_np = s2s.get_obs_baseline(d, vel_cmd, joint_perm, last_action,
+                                              apply_obs_noise=True)
 
             obs_t    = torch.from_numpy(obs_np).unsqueeze(0).to(device)
             action_t = policy.act_inference(obs_t) if method == "txl" else policy(obs_t)
@@ -280,7 +290,11 @@ def run_episode(m, d, policy, method, device,
         if method == "baseline" and trial_idx > 0:
             action_buf, last_action, rs = _fresh_bufs()
 
-        s2s._reset_pose(m, d, spawn_h, randomize=False)
+        # Isaac-aligned trial reset: ±1.0 rad/s joint-velocity noise on every
+        # reset (mid-episode trial boundaries fire reset_joints_by_scale with
+        # velocity_range=(-1.0, 1.0); episode-reset uses the same range).
+        s2s._reset_pose(m, d, spawn_h, randomize=False,
+                        joint_vel_range=(-1.0, 1.0))
         if method == "txl":
             rs.reset()   # TXL resets foot timers at pose reset (like trial_step_hook)
         mujoco.mj_forward(m, d)
@@ -331,9 +345,12 @@ def run_episode(m, d, policy, method, device,
         "contact_sym":_avg("contact_sym"),
         "stride_var": _avg("stride_var"),
         "jtorque_var":_avg("jtorque_var"),
-        # TXL adaptation: per-trial rewards (list)
+        # TXL adaptation: per-trial rewards / survival / step-counts (lists)
+        # n_steps per trial captures alive-duration even when the trial failed
+        # mid-way; lets us separate "fell at step 50" from "fell at step 700".
         "trial_rewards": [t["reward"] for t in per_trial],
         "trial_survived":[t["survived"] for t in per_trial],
+        "trial_n_steps": [t["n_steps"] for t in per_trial],
     }
 
 
@@ -342,21 +359,74 @@ def run_episode(m, d, policy, method, device,
 def run_condition(m, d, policy, method, device,
                   joint_perm, inv_joint_perm, vel_cmd,
                   trial_max_steps, spawn_h, dr, foot_radius,
-                  n_ep, T_success_steps, num_trials, label, seed):
-    """Run n_ep episodes for one condition. Returns list of episode result dicts."""
+                  n_ep, T_success_steps, num_trials, label, seed,
+                  random_schedule=False, budget_max_s=135.0,
+                  trial_length_s=15.0, trial_length_s_range=None):
+    """Run n_ep episodes for one condition. Returns list of episode result dicts.
+
+    Trial-schedule semantics (must mirror training to keep the eval in-distribution):
+
+    * ``random_schedule=False`` — fixed (num_trials, tau).  Legacy mode.
+    * ``random_schedule=True, trial_length_s_range=None`` — Phase-1 / Phase-2
+      style: tau is fixed at ``trial_length_s``; u ~ Uniform(0, budget_max_s);
+      num_trials = floor(u/tau) + 1.
+    * ``random_schedule=True, trial_length_s_range=(lo, hi)`` — TXL-Random style:
+      tau ~ Uniform(lo, hi) PER episode AND u ~ Uniform(0, budget_max_s) PER
+      episode; num_trials = floor(u/tau) + 1.  Each episode's trials all share
+      the same sampled tau (matches ``mdp/trials.py``: trial_length_steps_tensor
+      is per-env per-reset, then held constant inside the episode).
+
+    Per-episode draws use a dedicated RNG seeded off ``seed``, so paired
+    baseline/TXL conditions see the same sequence.  The global np.random
+    stream used by DR is untouched.
+    """
     np.random.seed(seed)
-    print(f"\n  [{label}]  {n_ep} episodes × {num_trials} trial(s) "
-          f"× {trial_max_steps} steps/trial …", flush=True)
+    trial_rng = np.random.RandomState(seed + 12345)
+    if random_schedule:
+        if trial_length_s_range is not None:
+            lo, hi = trial_length_s_range
+            tau_max_floor = int(np.floor(budget_max_s / lo)) + 1
+            print(f"\n  [{label}]  {n_ep} episodes × random tau"
+                  f"~Uniform({lo:.0f},{hi:.0f})s, U_max={budget_max_s:.0f}s "
+                  f"(num_trials up to {tau_max_floor}) …", flush=True)
+        else:
+            max_trials = int(np.floor(budget_max_s / trial_length_s)) + 1
+            print(f"\n  [{label}]  {n_ep} episodes × random num_trials "
+                  f"(uniform on {{1,…,{max_trials}}}, tau={trial_length_s:.0f}s, "
+                  f"U_max={budget_max_s:.0f}s) "
+                  f"× {trial_max_steps} steps/trial …", flush=True)
+    else:
+        print(f"\n  [{label}]  {n_ep} episodes × {num_trials} trial(s) "
+              f"× {trial_max_steps} steps/trial …", flush=True)
     results = []
     for ep in range(n_ep):
+        if random_schedule:
+            if trial_length_s_range is not None:
+                tau_ep = float(trial_rng.uniform(*trial_length_s_range))
+            else:
+                tau_ep = float(trial_length_s)
+            u = float(trial_rng.uniform(0.0, budget_max_s))
+            ep_num_trials = int(np.floor(u / tau_ep)) + 1
+            trial_max_steps_ep = max(1, int(round(tau_ep / s2s.POLICY_DT)))
+        else:
+            ep_num_trials = num_trials
+            trial_max_steps_ep = trial_max_steps
+            tau_ep = trial_max_steps_ep * s2s.POLICY_DT
         r = run_episode(m, d, policy, method, device,
                         joint_perm, inv_joint_perm, vel_cmd,
-                        trial_max_steps, spawn_h, dr, foot_radius,
-                        num_trials, T_success_steps)
+                        trial_max_steps_ep, spawn_h, dr, foot_radius,
+                        ep_num_trials, T_success_steps)
+        r["tau_s"] = tau_ep
         results.append(r)
         sr  = sum(x["survived"] for x in results) / len(results) * 100
         rmu = float(np.mean([x["reward"] for x in results]))
-        print(f"    ep {ep+1:3d}/{n_ep}  survival={sr:.0f}%  "
+        if random_schedule:
+            extra = (f" n_tr={ep_num_trials} tau={tau_ep:.1f}s"
+                     if trial_length_s_range is not None
+                     else f" n_tr={ep_num_trials}")
+        else:
+            extra = ""
+        print(f"    ep {ep+1:3d}/{n_ep}{extra}  survival={sr:.0f}%  "
               f"reward={rmu:+.1f}  rmse={results[-1]['vel_rmse']:.3f}", flush=True)
     return results
 
@@ -364,6 +434,69 @@ def run_condition(m, d, policy, method, device,
 def _agg(results, key):
     vals = [r[key] for r in results]
     return float(np.mean(vals)), float(np.std(vals))
+
+
+# ── JSON writer ───────────────────────────────────────────────────────────────
+
+def write_json(cond_results: dict, args, episode_length_s, out_path):
+    """Write structured JSON alongside the .txt report for easy plotting."""
+
+    _RAW_KEYS = ["reward", "vel_rmse", "fwd_disp", "gait_adh", "clear_err",
+                 "slip_rate", "smoothness", "base_z_var", "contact_sym",
+                 "stride_var", "jtorque_var"]
+
+    def _cond_summary(results):
+        n_trials = max(len(r["trial_rewards"]) for r in results)
+        per_trial_survival, per_trial_reward = [], []
+        for t in range(n_trials):
+            eps = [r for r in results if len(r["trial_rewards"]) > t]
+            per_trial_survival.append(sum(r["trial_survived"][t] for r in eps) / len(eps))
+            per_trial_reward.append(float(np.mean([r["trial_rewards"][t] for r in eps])))
+        metrics = {}
+        for key in _RAW_KEYS:
+            mu, sd = _agg(results, key)
+            metrics[key] = {"mean": mu, "std": sd}
+        # ── Raw per-episode arrays (for bootstrap CIs, t-tests, histograms) ───
+        raw = {
+            "episode_survived": [bool(r["survived"]) for r in results],
+            "episode_outcome":  [r["outcome"]        for r in results],
+            "episode_n_steps":  [r["n_steps"]        for r in results],
+            "episode_n_trials": [int(r["n_trials"])  for r in results],
+            "episode_tau_s":    [float(r.get("tau_s", 0.0)) for r in results],
+            "trial_rewards":    [r["trial_rewards"]  for r in results],
+            "trial_survived":   [r["trial_survived"] for r in results],
+            "trial_n_steps":    [r.get("trial_n_steps", []) for r in results],
+        }
+        for key in _RAW_KEYS:
+            raw[f"episode_{key}"] = [float(r[key]) for r in results]
+        return {
+            "n_episodes":           len(results),
+            "survival_rate":        sum(r["survived"] for r in results) / len(results),
+            "per_trial_survival":   per_trial_survival,
+            "per_trial_reward_mean": per_trial_reward,
+            **metrics,
+            "raw":                   raw,
+        }
+
+    data = {
+        "generated":       datetime.datetime.now().isoformat(),
+        "vel_cmd":         [args.vel_x, args.vel_y, args.vel_yaw],
+        "num_episodes":    args.num_episodes,
+        "num_trials":      args.num_trials,
+        "trial_length_s":  args.trial_length_s,
+        "episode_length_s": episode_length_s,
+        "random_trial_schedule":   bool(getattr(args, "random_trial_schedule", False)),
+        "adaptation_budget_s_max": float(getattr(args, "adaptation_budget_s_max", 0.0)),
+        "trial_length_s_range":    (list(args.trial_length_s_range)
+                                    if getattr(args, "trial_length_s_range", None)
+                                    else None),
+        "seed":            args.seed,
+        "conditions":      {k: _cond_summary(v) for k, v in cond_results.items()},
+    }
+
+    with open(out_path, "w") as f:
+        json.dump(data, f, indent=2)
+    print(f"[json]   → {os.path.abspath(out_path)}")
 
 
 # ── Report writer ─────────────────────────────────────────────────────────────
@@ -393,9 +526,12 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
     # ── Condition keys and labels ─────────────────────────────────────────────
     # Slide 24 uses: cond3 (MuJoCo 1×) and cond4 (MuJoCo 2×)
     # Cond1/Cond2 are Isaac Lab references (user-provided scalars, no episodes).
+    has_baseline = "baseline_1x" in cond_results
     has_txl = "txl_1x" in cond_results
 
-    mujoco_conds   = ["baseline_1x", "baseline_2x"]
+    mujoco_conds = []
+    if has_baseline:
+        mujoco_conds += ["baseline_1x", "baseline_2x"]
     if has_txl:
         mujoco_conds += ["txl_1x", "txl_2x"]
 
@@ -412,8 +548,15 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
     lines.append(f"  Episodes/cond    : {args.num_episodes}")
     lines.append(f"  T_success        : {T_SUCCESS_S:.0f} s  "
                  f"({int(T_SUCCESS_S/s2s.POLICY_DT)} steps/trial)")
-    lines.append(f"  Episode length   : {episode_length_s:.0f} s  "
-                 f"({args.num_trials} trials × {args.trial_length_s:.0f}s each)")
+    if getattr(args, "random_trial_schedule", False):
+        max_tr = int(np.floor(args.adaptation_budget_s_max / args.trial_length_s)) + 1
+        lines.append(f"  Episode length   : ≤ {episode_length_s:.0f} s  "
+                     f"(random schedule: num_trials~Uniform{{1..{max_tr}}} × "
+                     f"{args.trial_length_s:.0f}s each; tau={args.trial_length_s:.0f}s, "
+                     f"U_max={args.adaptation_budget_s_max:.0f}s)")
+    else:
+        lines.append(f"  Episode length   : {episode_length_s:.0f} s  "
+                     f"({args.num_trials} trials × {args.trial_length_s:.0f}s each)")
     lines.append(f"  Baseline resets  : full reset each trial (no memory — fair baseline)")
     lines.append(f"  TXL resets       : pose only — KV cache persists (in-context adaptation)")
     lines.append(f"  Vel command      : vx={args.vel_x:+.2f} m/s  vy={args.vel_y:+.2f}  wz={args.vel_yaw:+.2f}")
@@ -477,9 +620,14 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
     # ── Slide 24: Result Metrics ───────────────────────────────────────────────
     sec("SLIDE 24 — SIM2SIM RESULT METRICS  (Conds 1-4)")
 
+    # Methods actually present in this run.
+    methods_present = []
+    if has_baseline: methods_present.append("Baseline")
+    if has_txl:      methods_present.append("TXL")
+
     # ── Cumulative episode reward (all 4 conditions) ──────────────────────────
     lines.append("  Cumulative episode reward (mean ± std):")
-    for method in ["Baseline", "TXL"] if has_txl else ["Baseline"]:
+    for method in methods_present:
         mk = method.lower()
         r1 = getattr(args, f"isaac_{mk}_1x", None)
         r2 = getattr(args, f"isaac_{mk}_2x", None)
@@ -495,7 +643,7 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
     lines.append("")
     lines.append("  Performance retention G(π) = reward_MuJoCo_1× / reward_Isaac_1× × 100%"
                  "  [≥60%]")
-    for method in ["Baseline", "TXL"] if has_txl else ["Baseline"]:
+    for method in methods_present:
         mk   = method.lower()
         r1   = getattr(args, f"isaac_{mk}_1x", None)
         mu3  = _agg(cond_results[f"{mk}_1x"], "reward")[0]
@@ -509,7 +657,7 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
     # ── OOD gap = Isaac_2x / Isaac_1x ────────────────────────────────────────
     lines.append("")
     lines.append("  OOD gap = reward_Isaac_2× / reward_Isaac_1× × 100%  [≥70%]")
-    for method in ["Baseline", "TXL"] if has_txl else ["Baseline"]:
+    for method in methods_present:
         mk = method.lower()
         r1 = getattr(args, f"isaac_{mk}_1x", None)
         r2 = getattr(args, f"isaac_{mk}_2x", None)
@@ -524,7 +672,7 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
     # ── Combined gap = MuJoCo_2x / Isaac_1x ──────────────────────────────────
     lines.append("")
     lines.append("  Combined gap = reward_MuJoCo_2× / reward_Isaac_1× × 100%  [≥40%]")
-    for method in ["Baseline", "TXL"] if has_txl else ["Baseline"]:
+    for method in methods_present:
         mk  = method.lower()
         r1  = getattr(args, f"isaac_{mk}_1x", None)
         mu4 = _agg(cond_results[f"{mk}_2x"], "reward")[0]
@@ -544,17 +692,29 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
         lines.append(f"    {LABELS[k]:<16}  {mu:.2f} ± {sd:.2f} m")
 
     # ── TXL adaptation across trials ──────────────────────────────────────────
-    if has_txl and args.num_trials > 1:
+    rand_sched = getattr(args, "random_trial_schedule", False)
+    if has_txl and (rand_sched or args.num_trials > 1):
         sec("TXL ADAPTATION ACROSS TRIALS  (Conds 3 & 4 — MuJoCo only)")
-        lines.append(f"  DR fixed per episode; KV cache persists across {args.num_trials} trials.")
-        lines.append(f"  Per-trial reward shows in-context adaptation."
-                     f"  Trial length = {args.trial_length_s:.0f} s each.")
+        if rand_sched:
+            max_tr = int(np.floor(args.adaptation_budget_s_max / args.trial_length_s)) + 1
+            lines.append(f"  DR fixed per episode; KV cache persists across all trials.")
+            lines.append(f"  Random schedule: num_trials~Uniform{{1..{max_tr}}} per episode "
+                         f"(tau={args.trial_length_s:.0f}s, U_max={args.adaptation_budget_s_max:.0f}s).")
+            lines.append(f"  Trial-k row is averaged over only the n episodes that reached trial k.")
+        else:
+            lines.append(f"  DR fixed per episode; KV cache persists across {args.num_trials} trials.")
+            lines.append(f"  Per-trial reward shows in-context adaptation."
+                         f"  Trial length = {args.trial_length_s:.0f} s each.")
         lines.append(f"  Training config: Phase-2 tau=15 s, budget=135 s (velocity_env_cfg.py).")
         lines.append("")
 
         for dr_key, dr_label in (("1x", "Cond 3 — 1×DR"), ("2x", "Cond 4 — 2×DR")):
             res = cond_results[f"txl_{dr_key}"]
-            lines.append(f"  {dr_label}  ({len(res)} episodes × {args.num_trials} trials):")
+            if rand_sched:
+                mean_tr = float(np.mean([r["n_trials"] for r in res]))
+                lines.append(f"  {dr_label}  ({len(res)} episodes, mean num_trials={mean_tr:.2f}):")
+            else:
+                lines.append(f"  {dr_label}  ({len(res)} episodes × {args.num_trials} trials):")
             lines.append(f"    {'Trial':<8} {'Mean reward':>14} {'Std':>10} "
                          f"{'Survival%':>12} {'vs Trial-1':>12}")
             lines.append(f"    {'-----':<8} {'-'*14} {'-'*10} {'-'*12} {'-'*12}")
@@ -584,7 +744,7 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
             lines.append("")
 
     # ── Last-trial analysis ───────────────────────────────────────────────────
-    if has_txl:
+    if has_txl and has_baseline:
         sec("LAST-TRIAL ANALYSIS — TXL (fully adapted) vs Baseline")
         lines.append("  For each episode: only the FINAL trial is scored.")
         lines.append("  TXL last trial = maximum KV context (most adapted).")
@@ -678,7 +838,7 @@ def write_report(cond_results: dict, args, episode_length_s, out_path):
     lines.append("    Jt torque var   : mean Var(τ_j) over episode, across joints")
 
     # ── Baseline vs TXL comparison (MuJoCo 1× only) ──────────────────────────
-    if has_txl:
+    if has_txl and has_baseline:
         sec("COMPARISON SUMMARY — Baseline vs TXL at Cond 3 (MuJoCo 1×DR)")
         lines.append(f"  {'Metric':<28} {'Baseline 1×':>14} {'TXL 1×':>14} "
                      f"{'Δ(TXL-Base)':>14} {'Winner':>8}")
@@ -726,7 +886,7 @@ def main():
         description="4-condition sim2sim experiment (slides 23-25)")
 
     # Checkpoints
-    parser.add_argument("--baseline_ckpt",   required=True)
+    parser.add_argument("--baseline_ckpt",   default=None)
     parser.add_argument("--txl_ckpt",        default=None)
     parser.add_argument("--scene_xml",       default=None)
 
@@ -734,9 +894,23 @@ def main():
     parser.add_argument("--num_episodes",    type=int,   default=100,
                         help="Episodes per condition (100 for final report)")
     parser.add_argument("--num_trials",      type=int,   default=3,
-                        help="TXL trials per episode (training Phase-2 typical: 3-5)")
+                        help="TXL trials per episode (training Phase-2 typical: 3-5). "
+                             "Ignored when --random_trial_schedule is set.")
     parser.add_argument("--trial_length_s",  type=float, default=15.0,
                         help="Seconds per trial (15s = training Phase-2 tau)")
+    parser.add_argument("--random_trial_schedule", action="store_true",
+                        help="Sample num_trials per episode from the same uniform "
+                             "schedule used by training: u~Uniform(0,U_max); "
+                             "num_trials = floor(u/tau)+1. Mirrors Isaac stochasticity.")
+    parser.add_argument("--adaptation_budget_s_max", type=float, default=135.0,
+                        help="U_max for --random_trial_schedule (Phase-2 default 135s "
+                             "→ num_trials uniform on {1,…,9} with tau=15s).")
+    parser.add_argument("--trial_length_s_range", type=float, nargs=2, default=None,
+                        metavar=("TAU_MIN", "TAU_MAX"),
+                        help="If set with --random_trial_schedule, tau is also "
+                             "resampled per episode from Uniform(TAU_MIN, TAU_MAX) — "
+                             "matches the TXL-Random training schedule "
+                             "(tau~Uniform(5,15), U_max=135). Overrides --trial_length_s.")
     parser.add_argument("--dr_scale_train",  type=float, default=1.0,
                         help="Cond 3 DR scale (training range)")
     parser.add_argument("--dr_scale_ood",    type=float, default=2.0,
@@ -763,8 +937,13 @@ def main():
     parser.add_argument("--device",  default="cuda")
     args = parser.parse_args()
 
-    # episode_length_s: Baseline gets same total time as TXL
-    episode_length_s = args.num_trials * args.trial_length_s
+    # episode_length_s: Baseline gets same total time as TXL.
+    # With --random_trial_schedule we report the budget cap (max episode length);
+    # actual per-episode lengths are recorded via episode_n_trials in the JSON.
+    if args.random_trial_schedule:
+        episode_length_s = args.adaptation_budget_s_max
+    else:
+        episode_length_s = args.num_trials * args.trial_length_s
 
     device = args.device if torch.cuda.is_available() else "cpu"
     np.random.seed(args.seed)
@@ -776,8 +955,20 @@ def main():
 
     print(f"\n{'='*60}")
     print(f"  Sim2Sim 4-Condition Experiment")
-    print(f"  episodes={args.num_episodes}  trials(TXL)={args.num_trials}"
-          f"  trial_len={args.trial_length_s:.0f}s  ep_len={episode_length_s:.0f}s")
+    if args.random_trial_schedule:
+        if args.trial_length_s_range:
+            lo, hi = args.trial_length_s_range
+            print(f"  episodes={args.num_episodes}  trials=RANDOM (txlr-style: "
+                  f"tau~U({lo:.0f},{hi:.0f})s, U_max={args.adaptation_budget_s_max:.0f}s)  "
+                  f"ep_len<={episode_length_s:.0f}s")
+        else:
+            max_trials_dbg = int(np.floor(args.adaptation_budget_s_max / args.trial_length_s)) + 1
+            print(f"  episodes={args.num_episodes}  trials=RANDOM (uniform on "
+                  f"{{1,…,{max_trials_dbg}}})  trial_len={args.trial_length_s:.0f}s  "
+                  f"ep_len<={episode_length_s:.0f}s")
+    else:
+        print(f"  episodes={args.num_episodes}  trials(TXL)={args.num_trials}"
+              f"  trial_len={args.trial_length_s:.0f}s  ep_len={episode_length_s:.0f}s")
     print(f"  Cond1/2 = Isaac Lab reference (user-provided)")
     print(f"  Cond3   = MuJoCo dr_scale={args.dr_scale_train:.1f}×")
     print(f"  Cond4   = MuJoCo dr_scale={args.dr_scale_ood:.1f}×")
@@ -800,14 +991,24 @@ def main():
     txl_trial_steps      = int(args.trial_length_s / s2s.POLICY_DT)
     T_success_steps      = int(T_SUCCESS_S / s2s.POLICY_DT)
 
-    print(f"Baseline : 1 trial × {baseline_trial_steps} steps = {episode_length_s:.0f}s")
-    print(f"TXL      : {args.num_trials} trials × {txl_trial_steps} steps = {episode_length_s:.0f}s")
+    if args.random_trial_schedule:
+        print(f"Baseline : N_ep trials × {txl_trial_steps} steps (N_ep ~ Uniform per ep)")
+        print(f"TXL      : N_ep trials × {txl_trial_steps} steps (N_ep ~ Uniform per ep)")
+        print(f"           Same N_ep paired between baseline & TXL "
+              f"(shared trial RNG, seed={args.seed}+12345).")
+    else:
+        print(f"Baseline : 1 trial × {baseline_trial_steps} steps = {episode_length_s:.0f}s")
+        print(f"TXL      : {args.num_trials} trials × {txl_trial_steps} steps = {episode_length_s:.0f}s")
     print(f"T_success: {T_success_steps} steps = {T_SUCCESS_S:.0f}s per trial\n")
 
     # ── Which methods ─────────────────────────────────────────────────────────
-    methods = {"baseline": args.baseline_ckpt}
+    methods = {}
+    if args.baseline_ckpt:
+        methods["baseline"] = args.baseline_ckpt
     if args.txl_ckpt:
         methods["txl"] = args.txl_ckpt
+    if not methods:
+        raise SystemExit("Need at least one of --baseline_ckpt or --txl_ckpt")
 
     cond_results = {}
 
@@ -837,6 +1038,11 @@ def main():
                 num_trials=n_trials,
                 label=label,
                 seed=args.seed,
+                random_schedule=args.random_trial_schedule,
+                budget_max_s=args.adaptation_budget_s_max,
+                trial_length_s=args.trial_length_s,
+                trial_length_s_range=(tuple(args.trial_length_s_range)
+                                      if args.trial_length_s_range else None),
             )
             res = cond_results[f"{method}_{dr_key}"]
             sr  = sum(r["survived"] for r in res) / len(res) * 100
@@ -847,6 +1053,8 @@ def main():
 
     # ── Write report ──────────────────────────────────────────────────────────
     write_report(cond_results, args, episode_length_s, args.output)
+    json_path = os.path.splitext(args.output)[0] + ".json"
+    write_json(cond_results, args, episode_length_s, json_path)
 
 
 if __name__ == "__main__":

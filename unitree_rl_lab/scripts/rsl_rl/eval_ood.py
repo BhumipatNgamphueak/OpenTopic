@@ -29,6 +29,15 @@ parser = argparse.ArgumentParser(description="OOD evaluation for RSL-RL policy."
 parser.add_argument("--num_envs", type=int, default=50)
 parser.add_argument("--num_episodes", type=int, default=100)
 parser.add_argument("--task", type=str, default="Unitree-Go2-Velocity-TXL-OOD")
+parser.add_argument(
+    "--continue_past_fall", action="store_true",
+    help="Keep training-equivalent termination *predicates* (bad_orientation "
+         ">1.2 rad, base_contact >100 N) but treat them as TRIAL-level "
+         "failures rather than EPISODE-level terminations. When a predicate "
+         "fires mid-trial: record that trial as failed, pose-reset, advance "
+         "to next trial, KV cache PERSISTS. Episode only ends when the "
+         "assigned trial count is exhausted. Matches MuJoCo eval semantics.",
+)
 parser.add_argument("--disable_fabric", action="store_true", default=False)
 parser.add_argument("--vel_x",   type=float, default=0.5,
                     help="Fixed forward velocity command [m/s] (default 0.5)")
@@ -98,6 +107,17 @@ def main():
     env_cfg.commands.base_velocity.ranges.lin_vel_x = (vx,   vx)
     env_cfg.commands.base_velocity.ranges.lin_vel_y = (vy,   vy)
     env_cfg.commands.base_velocity.ranges.ang_vel_z = (vyaw, vyaw)
+
+    # Continue-past-fall mode: bad_orientation / base_contact are kept as
+    # predicates (we check them manually in the step loop) but disabled as
+    # env-level terminations so they don't fire `dones` → no full env reset
+    # → KV cache persists across trial failures. Only trial_count_complete
+    # (=time_out) ends the episode now. See trials.force_trial_boundary.
+    if args_cli.continue_past_fall:
+        env_cfg.terminations.bad_orientation = None
+        env_cfg.terminations.base_contact    = None
+        print("[OOD-EVAL] continue_past_fall=True — termination predicates "
+              "kept (1.2 rad / 100 N) but treated as trial-level failures.")
 
     print(f"[OOD-EVAL] Checkpoint : {resume_path}")
     print(f"[OOD-EVAL] Task       : {args_cli.task}")
@@ -175,6 +195,18 @@ def main():
     ep_reward      = torch.zeros(num_envs, device=device)
     ep_reward_buf  = []
 
+    # ── continue_past_fall: manual failure detection ─────────────────────────
+    cpf_enabled = bool(args_cli.continue_past_fall) and is_multi_trial
+    last_trial_failed = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    if cpf_enabled:
+        from isaaclab.envs import mdp as _iso_mdp
+        from isaaclab.managers import SceneEntityCfg as _SceneEntityCfg
+        from unitree_rl_lab.tasks.locomotion.mdp.trials import force_trial_boundary
+        _base_contact_cfg = _SceneEntityCfg("contact_forces", body_names="base")
+        _base_contact_cfg.resolve(raw_env.scene)
+        print("[OOD-EVAL] CPF: per-step predicates active "
+              "(bad_orientation > 1.2 rad, base_contact > 100 N).")
+
     while episodes_done < num_episodes_target:
         with torch.no_grad():
             actions = policy(obs)
@@ -205,6 +237,39 @@ def main():
             ep_trial_track_error += track_error
             ep_trial_reward      += rewards
 
+        # ── continue_past_fall: detect fall, force trial boundary ────────────
+        # Mirrors MuJoCo's behavior: a trial that fails (bad_orientation or
+        # base_contact) ends THAT TRIAL but not the episode. Pose-reset, then
+        # next trial inherits the KV cache.
+        if cpf_enabled:
+            try:
+                tilt_fail = _iso_mdp.bad_orientation(raw_env, limit_angle=1.2)
+                contact_fail = _iso_mdp.illegal_contact(
+                    raw_env, sensor_cfg=_base_contact_cfg, threshold=100.0,
+                )
+            except Exception:
+                tilt_fail = torch.zeros(num_envs, dtype=torch.bool, device=device)
+                contact_fail = torch.zeros_like(tilt_fail)
+            fail_now = tilt_fail | contact_fail
+            # Skip envs that already had a natural boundary this step (their
+            # _trial_counter was just reset and pose-reset put them upright;
+            # the predicates should be False anyway, but be defensive).
+            already_boundary = raw_env._trial_boundary_this_step
+            already_end      = raw_env._episode_should_end
+            fail_now = fail_now & ~already_boundary & ~already_end
+            fail_ids = fail_now.nonzero(as_tuple=False).flatten()
+            if fail_ids.numel() > 0:
+                # Record each failure into per_trial_failures BEFORE the
+                # state is mutated by force_trial_boundary.
+                for i in fail_ids.tolist():
+                    t = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
+                    per_trial_failures[t] += 1
+                last_trial_failed[fail_ids] = True
+                # Force the boundary: pose reset, trial_counter cleared,
+                # _trials_done incremented, _trial_boundary_this_step set
+                # (or _episode_should_end if this was the assigned final trial).
+                force_trial_boundary(raw_env, fail_ids)
+
         # ── Trial boundary detection ─────────────────────────────────────────
         # _trial_boundary_this_step is True for envs that just completed a
         # mid-episode trial (robot is still alive, KV cache kept, pose reset).
@@ -221,13 +286,19 @@ def main():
             for i in boundary_ids.tolist():
                 t     = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
                 steps = max(int(ep_trial_steps[i].item()), 1)
-                per_trial_completions[t].append((
-                    (ep_trial_lin_track[i]   / steps).item(),
-                    (ep_trial_ang_track[i]   / steps).item(),
-                    (ep_trial_track_error[i] / steps).item(),
-                    ep_trial_reward[i].item(),
-                    steps,
-                ))
+                if cpf_enabled and bool(last_trial_failed[i]):
+                    # This boundary was forced by a fall detected above.
+                    # We've already incremented per_trial_failures[t]; do NOT
+                    # also append a completion. Just advance trial state.
+                    last_trial_failed[i] = False
+                else:
+                    per_trial_completions[t].append((
+                        (ep_trial_lin_track[i]   / steps).item(),
+                        (ep_trial_ang_track[i]   / steps).item(),
+                        (ep_trial_track_error[i] / steps).item(),
+                        ep_trial_reward[i].item(),
+                        steps,
+                    ))
                 ep_trial_idx[i]          += 1
                 ep_trial_steps[i]         = 0
                 ep_trial_lin_track[i]     = 0
@@ -248,14 +319,25 @@ def main():
                     break
 
                 episodes_done += 1
-                is_fall = not bool(time_outs[i])
+                # Under CPF, bad_orientation / base_contact are disabled as
+                # env-level terminations, so dones only fires for time_out /
+                # trial_count_complete (both time_out=True).  Use the
+                # ``last_trial_failed`` flag (set by force_trial_boundary
+                # when the predicate fired in the last trial) instead.
+                if cpf_enabled:
+                    is_fall = bool(last_trial_failed[i])
+                else:
+                    is_fall = not bool(time_outs[i])
 
                 if is_fall:
                     fall_count += 1
                     if is_multi_trial:
                         t          = min(int(ep_trial_idx[i].item()), MAX_TRIALS - 1)
                         trial_steps = max(int(ep_trial_steps[i].item()), 1)
-                        per_trial_failures[t] += 1
+                        # Skip increment under CPF — CPF already recorded
+                        # this failure when force_trial_boundary fired above.
+                        if not cpf_enabled:
+                            per_trial_failures[t] += 1
                         last_trial_reward_buf.append(ep_trial_reward[i].item())
                         last_trial_steps_buf.append(trial_steps)
                         last_trial_survived_buf.append(False)
@@ -315,6 +397,9 @@ def main():
                 ep_trial_ang_track[done_ids]    = 0
                 ep_trial_track_error[done_ids]  = 0
                 ep_trial_reward[done_ids]       = 0
+
+            if cpf_enabled:
+                last_trial_failed[done_ids] = False
 
     # ── Build output ─────────────────────────────────────────────────────────
     step_dt = raw_env.step_dt

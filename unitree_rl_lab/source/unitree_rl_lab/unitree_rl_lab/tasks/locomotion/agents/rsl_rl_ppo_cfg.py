@@ -135,3 +135,16 @@ class BaselinePPORunnerCfg(BasePPORunnerCfg):
     max_iterations = 20_000
     save_interval = 200
     experiment_name = "unitree_go2_velocity_baseline"
+
+
+@configclass
+class TxlCpfPPORunnerCfg(TxlPPORunnerCfg):
+    """TXL with continue-past-fall training (bad_orientation / base_contact
+    treated as trial-level failures, not episode terminations).
+
+    Inherits all TXL hyperparameters; only ``experiment_name`` changes so the
+    new checkpoint stream lives in its own directory.  Training schedule
+    (Phase 1 → Phase 2 at iter 10 000) is unchanged.
+    """
+
+    experiment_name = "unitree_go2_velocity_txl_cpf"

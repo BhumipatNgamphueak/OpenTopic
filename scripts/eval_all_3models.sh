@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-<<<<<<< HEAD
 # eval_all_3models.sh — 2×2 narrative experiment matrix in Isaac Lab.
 # (Script name kept for backward compatibility; now runs 4 models.)
 #
@@ -20,28 +19,14 @@
 # IMPORTANT: The phase-1-only checkpoint path below is currently a SYMLINK to
 # the phase 1+2 weights. Restore your phase-1-only backup at that path before
 # running, or txl_p1 and txl_p12 will produce identical results.
-=======
-# eval_all_3models.sh — 3-model × 3-condition Isaac Lab evaluation
-#
-# Models  : Baseline, TXL, TXL-Random
-# Conditions per model:
-#   1x    : training DR range
-#   2x    : full 2× OOD (friction×2, mass×2, ext_force ±40N, push ±1m/s, ...)
-#   2x_ec : 2× OOD with ext_force capped at ±20N (same as training)
-#           → isolates how much the larger force alone costs
->>>>>>> parent of 771ca2b (update)
 #
 # Usage (from /home/drl-68/OpenTopic):
 #   bash scripts/eval_all_3models.sh [num_episodes] [num_envs]
 #
-<<<<<<< HEAD
 # Output:
 #   logs/isaac/main_tasks/isaac_<model>_<dr>{,_optA,_optB}.txt
 #   logs/isaac/ood_velocity/isaac_<model>_<dr>_<vel>.txt
 #   logs/isaac/eval_summary.txt
-=======
-# Output: logs/isaac_eval_3models.txt
->>>>>>> parent of 771ca2b (update)
 
 set -e
 
@@ -78,7 +63,6 @@ mkdir -p logs/isaac/main_tasks logs/isaac/ood_velocity
 > "$OUT"
 
 run_cond() {
-<<<<<<< HEAD
     local label="$1" task="$2" ckpt="$3" vel_x="$4" vel_y="$5" vel_yaw="$6"
     # Route output by label suffix: OOD-velocity → ood_velocity/, else main_tasks/.
     local subdir="main_tasks"
@@ -87,12 +71,6 @@ run_cond() {
     esac
     local out_file="logs/isaac/${subdir}/isaac_${label}.txt"
     local json_file="logs/isaac/${subdir}/isaac_${label}.json"
-=======
-    local label="$1"
-    local task="$2"
-    local ckpt="$3"
-    local out_file="logs/isaac_${label}.txt"
->>>>>>> parent of 771ca2b (update)
 
     echo ""
     echo "------------------------------------------------------------"
@@ -104,13 +82,10 @@ run_cond() {
         --checkpoint "${ckpt}" \
         --num_envs "${NUM_ENVS}" \
         --num_episodes "${NUM_EPS}" \
-<<<<<<< HEAD
         --vel_x   "${vel_x}" \
         --vel_y   "${vel_y}" \
         --vel_yaw "${vel_yaw}" \
         --output_json "${json_file}" \
-=======
->>>>>>> parent of 771ca2b (update)
         --headless \
         2>&1 | tee "${out_file}"
 
@@ -128,7 +103,6 @@ run_cond() {
     echo "  >> ${label}  CUM=${cum}  RPS=${rps}  LAST=${last}  COND=${cond}"
 }
 
-<<<<<<< HEAD
 # Velocity matrix: "suffix vel_x vel_y vel_yaw"
 # Sentinel _ORIG_ replaces an empty suffix (bash `read` collapses leading whitespace).
 IN_DIST_VELS=(
@@ -192,27 +166,6 @@ echo "  In-dist vels: orig (0.5/0), optA (1.0/0), optB (0.5/1)"
 echo "  OOD     vels: vx15 (+1.5), vxm15 (-1.5), wz15 (+1.5), vy10 (vy=+1)"
 echo "  Conditions  : 1×DR (training), 2×DR (OOD physics)"
 echo "  Models      : baseline, txl_p1, txl_p12, txlr"
-=======
-# ── Baseline ──────────────────────────────────────────────────────────────────
-run_cond "baseline_1x"    "Unitree-Go2-Velocity-Baseline"               "${BASELINE_CKPT}"
-run_cond "baseline_2x"    "Unitree-Go2-Velocity-Baseline-OOD-2x"        "${BASELINE_CKPT}"
-run_cond "baseline_2x_ec" "Unitree-Go2-Velocity-Baseline-OOD-2x-ExtCap20" "${BASELINE_CKPT}"
-
-# ── TXL ───────────────────────────────────────────────────────────────────────
-run_cond "txl_1x"    "Unitree-Go2-Velocity-TXL"               "${TXL_CKPT}"
-run_cond "txl_2x"    "Unitree-Go2-Velocity-TXL-OOD-2x"        "${TXL_CKPT}"
-run_cond "txl_2x_ec" "Unitree-Go2-Velocity-TXL-OOD-2x-ExtCap20" "${TXL_CKPT}"
-
-# ── TXL-Random ────────────────────────────────────────────────────────────────
-run_cond "txlr_1x"    "Unitree-Go2-Velocity-TXL-Random"               "${TXLR_CKPT}"
-run_cond "txlr_2x"    "Unitree-Go2-Velocity-TXL-Random-OOD-2x"        "${TXLR_CKPT}"
-run_cond "txlr_2x_ec" "Unitree-Go2-Velocity-TXL-Random-OOD-2x-ExtCap20" "${TXLR_CKPT}"
-
-echo ""
-echo "============================================================"
-echo "  ISAAC LAB 3-MODEL RESULTS SUMMARY"
-echo "  (ec = ExtCap20: 2x OOD but ext_force ±20 N, training level)"
->>>>>>> parent of 771ca2b (update)
 echo "============================================================"
 cat "$OUT"
 echo "============================================================"
@@ -221,4 +174,4 @@ echo "  Full results saved to: ${OUT}"
 # Build the consolidated results.csv / results.json across all eval runs.
 echo ""
 echo "[aggregate] Building logs/results.csv from all per-run JSONs..."
-python3 logs/aggregate_results.py
+python3 logs/_scripts/aggregate_results.py

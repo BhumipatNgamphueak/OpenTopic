@@ -95,7 +95,6 @@ gym.register(
         "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlPPORunnerCfg",
     },
 )
-<<<<<<< HEAD
 
 # 2× OOD for TXL-Random (random trial schedule).
 gym.register(
@@ -190,5 +189,18 @@ gym.register(
         "rsl_rl_cfg_entry_point": "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlHardPPORunnerCfg",
     },
 )
-=======
->>>>>>> parent of 771ca2b (update)
+
+# CPF (Continue Past Fall): TXL trained with bad_orientation / base_contact
+# treated as trial-level failures, not episode terminations.  Policy learns to
+# use failure-conditioned KV cache for in-context recovery.  Matches the
+# eval-time --continue_past_fall mode for true train/eval consistency.
+gym.register(
+    id="Unitree-Go2-Velocity-TXL-CPF",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point":      f"{__name__}.velocity_env_cfg:RobotTxlCpfEnvCfg",
+        "play_env_cfg_entry_point": f"{__name__}.velocity_env_cfg:RobotTxlCpfPlayEnvCfg",
+        "rsl_rl_cfg_entry_point":   "unitree_rl_lab.tasks.locomotion.agents.rsl_rl_ppo_cfg:TxlCpfPPORunnerCfg",
+    },
+)

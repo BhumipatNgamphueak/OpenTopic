@@ -37,7 +37,7 @@ TRIAL_PHASE1_LENGTH_S: float = 5.0    # tau phase 1: short trials
 TRIAL_PHASE1_BUDGET_S: float = 45.0  # U phase 1:  floor(45/5)+1 = 10 trials max
 TRIAL_PHASE2_LENGTH_S: float = 15.0  # tau phase 2: deployment-length trials
 TRIAL_PHASE2_BUDGET_S: float = 135.0 # U phase 2:  floor(135/15)+1 = 10 trials max
-TRIAL_PHASE2_START_STEPS: int = 2_560_000  # iter 20_000 * 128 steps/iter
+TRIAL_PHASE2_START_STEPS: int = 1_280_000  # iter 10_000 * 128 steps/iter — 50/50 split of 20k-iter budget
 # Both phases cap at 10 trials; max episode = 10 * 15s = 150s (matches original)
 EPISODE_LENGTH_S_MAX: float = TRIAL_PHASE2_LENGTH_S * 10 + 5.0  # 155 s
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
@@ -850,7 +850,6 @@ class RobotTxlRandomEnvCfg(RobotEnvCfg):
             "trial_length_s_range": (5.0, 15.0),
             "adaptation_budget_s_max": 135.0,
         }
-<<<<<<< HEAD
 
 
 @configclass
@@ -1103,5 +1102,58 @@ class RobotTxlHardPlayEnvCfg(RobotTxlHardEnvCfg):
         self.scene.terrain.terrain_generator.num_rows = 2
         self.scene.terrain.terrain_generator.num_cols = 1
         self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
-=======
->>>>>>> parent of 771ca2b (update)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# CPF (Continue Past Fall) variant — bad_orientation / base_contact treated as
+# trial-level failures instead of episode-level terminations.  Pose-resets on
+# fall, KV cache persists into next trial within the same episode.  Trained
+# policy learns to use failure-conditioned context for in-context recovery.
+# ──────────────────────────────────────────────────────────────────────────────
+
+@configclass
+class RobotTxlCpfEnvCfg(RobotEnvCfg):
+    """TXL with continue-past-fall training semantics.
+
+    Same DR / trial schedule / reward structure as the canonical TXL env,
+    but ``bad_orientation`` and ``base_contact`` are stripped from
+    ``TerminationsCfg`` and re-installed as a per-step EventTerm that calls
+    ``detect_fall_and_force_boundary``.  The episode now ends only via
+    ``trial_count_complete`` (assigned trial count exhausted), so the KV
+    cache persists across falls within an episode.  Matches the eval-time
+    ``--continue_past_fall`` semantics in eval_ood.py.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        # 1) Remove bad_orientation and base_contact from terminations.
+        self.terminations.bad_orientation = None
+        self.terminations.base_contact    = None
+
+        # 2) Add a per-step event that detects the same predicates and forces
+        #    a trial boundary instead of episode termination.  interval_range_s
+        #    (0.0, 0.0) ⇒ fires every step (same idiom as trial_step_hook).
+        self.events.failure_to_trial_boundary = EventTerm(
+            func=mdp.detect_fall_and_force_boundary,
+            mode="interval",
+            interval_range_s=(0.0, 0.0),
+            is_global_time=False,
+            params={
+                "limit_angle":        1.2,
+                "contact_threshold":  100.0,
+                "contact_sensor_cfg": SceneEntityCfg(
+                    "contact_forces", body_names="base"
+                ),
+            },
+        )
+
+
+@configclass
+class RobotTxlCpfPlayEnvCfg(RobotTxlCpfEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.scene.terrain.terrain_generator.num_rows = 2
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges

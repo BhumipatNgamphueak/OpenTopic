@@ -27,6 +27,7 @@ MDP terms exposed:
 
 from __future__ import annotations
 
+import math
 import torch
 from typing import TYPE_CHECKING
 
@@ -241,3 +242,157 @@ def trial_count_complete(env: "ManagerBasedRLEnv") -> torch.Tensor:
     """
     _ensure_state(env)
     return env._episode_should_end.clone()
+
+
+def detect_fall_and_force_boundary(
+    env: "ManagerBasedRLEnv",
+    env_ids: torch.Tensor | None,
+    limit_angle: float = 1.2,
+    contact_threshold: float = 100.0,
+    contact_sensor_cfg: SceneEntityCfg | None = None,
+    pose_range: dict[str, tuple[float, float]] | None = None,
+    velocity_range: dict[str, tuple[float, float]] | None = None,
+    joint_position_range: tuple[float, float] = (1.0, 1.0),
+    joint_velocity_range: tuple[float, float] = (-1.0, 1.0),
+) -> None:
+    """Per-step event: replace bad_orientation/base_contact terminations with
+    trial-level failures that pose-reset but keep the episode (and KV cache) alive.
+
+    Plumb this as a per-step EventTerm IN PLACE OF the bad_orientation /
+    base_contact TerminationsCfg entries.  When either predicate fires for an
+    env, ``force_trial_boundary`` is invoked: the trial counter advances, pose
+    is reset, ``_trial_boundary_this_step`` flag is set (so PPO's GAE cut still
+    works), and the RSL-RL recurrent state is NOT reset.  The policy therefore
+    sees the failure-conditioned context in its KV cache when starting trial
+    k+1, exactly as the LocoFormer paper intends.
+
+    Predicates (matched to the original TerminationsCfg thresholds):
+      * bad_orientation:  acos(-projected_gravity_b[2]) > limit_angle  (default 1.2 rad)
+      * base_contact:     ||net force on base body||      > contact_threshold (default 100 N)
+
+    ``contact_sensor_cfg`` is resolved on first call and then cached on env.
+    """
+    _ensure_state(env)
+
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    else:
+        env_ids = env_ids.to(device=env.device, dtype=torch.long)
+    if env_ids.numel() == 0:
+        return
+
+    # Resolve and cache the contact sensor cfg once.
+    if contact_sensor_cfg is not None:
+        cached = getattr(env, "_cpf_contact_cfg", None)
+        if cached is None:
+            contact_sensor_cfg.resolve(env.scene)
+            env._cpf_contact_cfg = contact_sensor_cfg
+            cached = contact_sensor_cfg
+
+    # bad_orientation:  grav_z > -cos(limit_angle)
+    robot = env.scene["robot"]
+    grav_z = robot.data.projected_gravity_b[env_ids, 2]
+    tilt_fail = grav_z > -math.cos(limit_angle)
+
+    # base_contact: ||net force|| on base body > threshold
+    if contact_sensor_cfg is not None:
+        try:
+            sensor = env.scene[contact_sensor_cfg.name]
+            body_ids = contact_sensor_cfg.body_ids
+            forces = sensor.data.net_forces_w_history[:, 0, body_ids, :]  # (N, B, 3)
+            contact_norm = forces.norm(dim=-1).max(dim=-1).values          # (N,)
+            contact_fail = contact_norm[env_ids] > contact_threshold
+        except (KeyError, AttributeError, IndexError):
+            contact_fail = torch.zeros_like(tilt_fail)
+    else:
+        contact_fail = torch.zeros_like(tilt_fail)
+
+    fail = tilt_fail | contact_fail
+    # Skip envs that already had a trial boundary or are ending the episode
+    # this step — they were already handled by trial_step_hook / trial_count.
+    already_boundary = env._trial_boundary_this_step[env_ids]
+    already_end      = env._episode_should_end[env_ids]
+    fail = fail & ~already_boundary & ~already_end
+
+    fail_idx = fail.nonzero(as_tuple=False).flatten()
+    if fail_idx.numel() == 0:
+        return
+    fail_global = env_ids[fail_idx]
+
+    force_trial_boundary(
+        env, fail_global,
+        pose_range=pose_range,
+        velocity_range=velocity_range,
+        joint_position_range=joint_position_range,
+        joint_velocity_range=joint_velocity_range,
+    )
+
+
+def force_trial_boundary(
+    env: "ManagerBasedRLEnv",
+    env_ids: torch.Tensor,
+    pose_range: dict[str, tuple[float, float]] | None = None,
+    velocity_range: dict[str, tuple[float, float]] | None = None,
+    joint_position_range: tuple[float, float] = (1.0, 1.0),
+    joint_velocity_range: tuple[float, float] = (-1.0, 1.0),
+) -> None:
+    """Manually trigger a trial boundary for the given envs.
+
+    Used by eval scripts that want to end a trial early on failure
+    (bad_orientation / base_contact) without ending the episode:
+    pose is reset, ``_trial_counter`` is cleared, ``_trials_done`` is
+    incremented, and ``_trial_boundary_this_step`` is set so the standard
+    eval loop's boundary detection picks it up.  If the increment puts the
+    env at its assigned trial-count target, ``_episode_should_end`` is set
+    instead and ``trial_count_complete`` will fire on the next step.
+
+    Critically, this function does **not** reset the RSL-RL recurrent
+    state — the TXL KV cache carries the failed trial's experience
+    forward into the next trial, matching the MuJoCo eval semantics.
+    """
+    _ensure_state(env)
+
+    if env_ids is None:
+        return
+    if not isinstance(env_ids, torch.Tensor):
+        env_ids = torch.as_tensor(env_ids, device=env.device, dtype=torch.long)
+    else:
+        env_ids = env_ids.to(device=env.device, dtype=torch.long)
+    if env_ids.numel() == 0:
+        return
+
+    env._trials_done[env_ids] += 1
+    env._trial_counter[env_ids] = 0
+
+    trials_done = env._trials_done[env_ids]
+    trials_target = env._num_trials_target[env_ids]
+
+    episode_end_local = trials_done >= trials_target
+    if bool(episode_end_local.any()):
+        end_global = env_ids[episode_end_local]
+        env._episode_should_end[end_global] = True
+
+    mid_trial_local = ~episode_end_local
+    if bool(mid_trial_local.any()):
+        mid_global = env_ids[mid_trial_local]
+        env._trial_boundary_this_step[mid_global] = True
+
+        if pose_range is None:
+            pose_range = {"x": (-0.5, 0.5), "y": (-0.5, 0.5), "yaw": (-3.14, 3.14)}
+        if velocity_range is None:
+            velocity_range = {
+                "x": (0.0, 0.0), "y": (0.0, 0.0), "z": (0.0, 0.0),
+                "roll": (0.0, 0.0), "pitch": (0.0, 0.0), "yaw": (0.0, 0.0),
+            }
+
+        reset_root_state_uniform(
+            env, mid_global,
+            pose_range=pose_range, velocity_range=velocity_range,
+            asset_cfg=_ROBOT_CFG,
+        )
+        reset_joints_by_scale(
+            env, mid_global,
+            position_range=joint_position_range,
+            velocity_range=joint_velocity_range,
+            asset_cfg=_ROBOT_CFG,
+        )
