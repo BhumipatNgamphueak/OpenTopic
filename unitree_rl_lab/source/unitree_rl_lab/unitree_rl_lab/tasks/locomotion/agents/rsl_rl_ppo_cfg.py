@@ -68,6 +68,20 @@ class ActorCriticTxlCfg(RslRlPpoActorCriticCfg):
     # stalled training or catastrophic policy collapse.
     seg_len: int = 128
     dropout: float = 0.0
+    # PG-TXL (privileged-grounded distillation) — ignored by plain ActorCriticTXL
+    # (absorbed by **kwargs) until the teacher-encoder/aux-head surgery lands.
+    # latent_dim = teacher latent z_t size; priv_dim = privileged DR vector size
+    # (16-D internal block, see mdp/dr.py PRIVILEGED_DIM and docs/PG_TXL_design.md).
+    latent_dim: int = 16
+    priv_dim: int = 16
+    # L_rec distillation schedule (only active when the env supplies a wider
+    # critic obs, i.e. PG-TXL; ignored by plain TXL where use_privileged=False).
+    # NOTE: 0.1, NOT CTS's 5.0 — in CTS L_rec trained a *decoupled* student
+    # encoder, but here it backprops into the ACTOR backbone, so a large weight
+    # makes the actor reconstruct dynamics instead of walking (reward collapsed
+    # at lambda=5.0). Keep it a gentle auxiliary that grounds without dominating.
+    pg_lambda_rec: float = 0.1
+    pg_rec_warmup: int = 1000
     # LocoFormer Block C — the multi-trial episode schedule (trial length,
     # num trials) is sampled per-env per-episode on the environment side; see
     # ``locomotion/mdp/trials.py``. The patched PPO reads the env's
@@ -136,15 +150,230 @@ class BaselinePPORunnerCfg(BasePPORunnerCfg):
     save_interval = 200
     experiment_name = "unitree_go2_velocity_baseline"
 
+    def __post_init__(self):
+        super().__post_init__() if hasattr(super(), "__post_init__") else None
+        # Match TXL minibatch size: 512 envs × 128 steps / 16 = 4 096 per batch.
+        # BasePPORunnerCfg inherits num_mini_batches=4 from the old 12-step base;
+        # that was correct for 512×12/4=1536 but wrong for the 128-step baseline.
+        self.algorithm.num_mini_batches = 16
+
 
 @configclass
 class TxlCpfPPORunnerCfg(TxlPPORunnerCfg):
     """TXL with continue-past-fall training (bad_orientation / base_contact
     treated as trial-level failures, not episode terminations).
 
-    Inherits all TXL hyperparameters; only ``experiment_name`` changes so the
-    new checkpoint stream lives in its own directory.  Training schedule
-    (Phase 1 → Phase 2 at iter 10 000) is unchanged.
+    Training: 7200 total iters, split 50/50 across Phase 1 + Phase 2 (3600
+    each).  Phase-2 transition wired via ``phase2_start_steps`` override in
+    ``RobotTxlCpfEnvCfg.__post_init__`` (3600 iters × 128 steps/iter = 460 800
+    env steps).
     """
 
     experiment_name = "unitree_go2_velocity_txl_cpf"
+    max_iterations = 7200
+
+
+@configclass
+class PgTxlPPORunnerCfg(TxlCpfPPORunnerCfg):
+    """PG-TXL — CPF schedule + privileged-grounded distillation.
+
+    Reuses the full TXL-CPF training recipe (7200 iters, 50/50 Phase 1/2,
+    fixed LR). The auxiliary distillation loss L_rec is applied by the PPOAux
+    algorithm (wired in Phase 2); the hyperparameters below are read by that
+    algorithm. See docs/PG_TXL_design.md.
+    """
+
+    # L_rec schedule lives on the policy cfg (ActorCriticTxlCfg.pg_lambda_rec /
+    # pg_rec_warmup) so it reaches the policy constructor; ported from CTS
+    # (lambda_rec=5, warmup=1000).
+    # pretrain_actor_ckpt: warm-start the actor/critic from a plain TXL-CPF
+    # checkpoint (strict=False; new modules keep random init). Set to "" to
+    # disable (train from scratch). Path must be absolute or relative to the
+    # repo root. See algorithms/runner_patches.py.
+    pretrain_actor_ckpt: str = ""  # from scratch — obs dim changed (53-D actor, 69-D critic)
+    experiment_name = "unitree_go2_velocity_pg_txl_v2"
+    max_iterations = 30000
+
+    def __post_init__(self):
+        super().__post_init__()
+        # 512 envs × 128 steps / 16 mini-batches = 4096 samples per minibatch.
+        self.algorithm.num_mini_batches = 16
+
+
+@configclass
+class PgTxlEvalPPORunnerCfg(PgTxlPPORunnerCfg):
+    """PG-TXL eval/play runner — no warm-start.
+
+    Used by the PG-TXL OOD eval tasks: eval_ood.py builds the runner (which
+    would otherwise warm-start from the TXL-CPF checkpoint before the real
+    ``runner.load`` overwrites it) and the pre-trained file may not exist on
+    the eval machine. Everything else (policy dims, seg_len) stays identical
+    so PG-TXL checkpoints load strict.
+    """
+
+    pretrain_actor_ckpt: str = ""
+
+
+@configclass
+class TxlCpfRandomPPORunnerCfg(TxlCpfPPORunnerCfg):
+    """TXL-CPF-Random — same as TXL-CPF but with random tau sampling per
+    episode (inherited from RobotTxlRandomEnvCfg → RobotTxlCpfRandomEnvCfg).
+
+    Capped at 7200 iters for a short comparison run.  Save_interval kept at
+    200 so we get ~36 checkpoints to choose from.
+    """
+
+    experiment_name = "unitree_go2_velocity_txl_cpf_random"
+    max_iterations = 7200
+
+
+@configclass
+class TxlCpfP1PPORunnerCfg(TxlCpfPPORunnerCfg):
+    """TXL-CPF-P1 — continue-past-fall + Phase-1 schedule frozen throughout
+    (τ=5, U=45 for all 7200 iters, no Phase-2 transition).
+
+    Mirrors the TXL-P1 ablation but with CPF failure semantics.
+    """
+
+    experiment_name = "unitree_go2_velocity_txl_cpf_p1"
+    max_iterations = 7200
+
+
+@configclass
+class TxlCpfN3PPORunnerCfg(TxlCpfPPORunnerCfg):
+    """TXL-CPF-N3 — fixed 3 trials per episode (τ=15 s, 45 s episodes)."""
+
+    experiment_name = "unitree_go2_velocity_txl_cpf_n3"
+    max_iterations = 7200
+
+
+@configclass
+class TxlCpfN10PPORunnerCfg(TxlCpfPPORunnerCfg):
+    """TXL-CPF-N10 — fixed 10 trials per episode (τ=15 s, 150 s episodes)."""
+
+    experiment_name = "unitree_go2_velocity_txl_cpf_n10"
+    max_iterations = 7200
+
+
+# ===========================================================================
+# Unitree B1 runner configs
+# ===========================================================================
+
+@configclass
+class B1BaselinePPORunnerCfg(BasePPORunnerCfg):
+    """B1 MLP baseline — matched step budget to B1 TXL (10 000 × 128 steps)."""
+
+    num_steps_per_env = 128
+    max_iterations = 10_000
+    save_interval = 200
+    experiment_name = "unitree_b1_velocity_baseline"
+
+    def __post_init__(self):
+        super().__post_init__() if hasattr(super(), "__post_init__") else None
+        self.algorithm.num_mini_batches = 16  # 512 × 128 / 16 = 4 096 per batch
+
+
+@configclass
+class B1TxlCpfPPORunnerCfg(TxlCpfPPORunnerCfg):
+    """B1 TXL-CPF — plain in-context adaptation, flat floor, 10 000 iter."""
+
+    experiment_name = "unitree_b1_velocity_txl_cpf"
+    max_iterations = 10_000
+
+
+@configclass
+class B1CtsPPORunnerCfg(TxlCpfPPORunnerCfg):
+    """B1 CTS+TXL (flat floor, 2-phase, 10 000 iter).
+
+    Privileged critic (16-D DR) feeds the teacher encoder; aux head is
+    distilled to z_t via L_rec with actor detached (no backbone corruption).
+    Warm-started from a pre-trained B1 TXL-CPF flat checkpoint once available;
+    set pretrain_actor_ckpt="" for from-scratch training.
+
+    Algorithm: same as TXL-CPF (fixed LR 1e-4, 16 mini-batches, 5 epochs).
+    Policy: ActorCriticTXL with use_privileged=True (auto-detected from
+    num_critic_obs=66 > num_actor_obs=50).
+    """
+
+    experiment_name = "unitree_b1_velocity_cts"
+    max_iterations = 10_000
+    pretrain_actor_ckpt: str = ""  # fill in after B1 TXL-CPF converges
+
+    def __post_init__(self):
+        super().__post_init__()
+        # pg_lambda_rec / pg_rec_warmup live on ActorCriticTxlCfg (already set to
+        # 0.1 / 1000 in the shared ActorCriticTxlCfg — no override needed).
+        pass
+
+
+@configclass
+class B1CtsTerrainPPORunnerCfg(B1CtsPPORunnerCfg):
+    """B1 CTS+TXL terrain curriculum — 15 000 iter (second run).
+
+    Warm-started from the best B1 CTS flat checkpoint (model_9999 from 10k flat run).
+    """
+
+    experiment_name = "unitree_b1_velocity_cts_terrain"
+    max_iterations = 15_000
+    pretrain_actor_ckpt: str = (
+        "logs/rsl_rl/unitree_b1_velocity_cts/2026-06-07_10-02-29/model_9999.pt"
+    )
+
+
+@configclass
+class B1CtsTerrainV2PPORunnerCfg(B1CtsTerrainPPORunnerCfg):
+    """B1 CTS+TXL terrain V2 — 3rd run with stiffer PD + stronger contact penalty.
+
+    Warm-started from V1 terrain checkpoint (model_14999).
+    """
+
+    experiment_name = "unitree_b1_velocity_cts_terrain_v2"
+    max_iterations = 15_000
+    pretrain_actor_ckpt: str = (
+        "logs/rsl_rl/unitree_b1_velocity_cts_terrain/2026-06-08_13-13-36/model_14999.pt"
+    )
+
+
+@configclass
+class B1CtsTerrainV3PPORunnerCfg(B1CtsTerrainPPORunnerCfg):
+    """B1 CTS+TXL terrain V3 — 4th run with LocoFormer paper reward terms.
+
+    Key fixes vs V2:
+      * Rewards match LocoFormer/RSL paper: feet_air_time=1.0, orientation=-1.0,
+        torques=-1e-5, action_rate=-0.01 (V2 values were 10-20× too harsh)
+      * CPF-aware terrain curriculum (terrain_levels_vel_trial)
+      * Warm-start from flat CTS model_9999.pt (before shuffle bias set in)
+    """
+
+    experiment_name = "unitree_b1_velocity_cts_terrain_v3"
+    max_iterations = 15_000
+    pretrain_actor_ckpt: str = (
+        "logs/rsl_rl/unitree_b1_velocity_cts/2026-06-07_10-02-29/model_9999.pt"
+    )
+
+
+@configclass
+class B1CtsV4PPORunnerCfg(B1CtsPPORunnerCfg):
+    """B1 CTS V4 — paper rewards + stiffness-80 flat terrain (clean restart).
+
+    Fixes vs V3:
+      * Flat terrain (no curriculum confusion)
+      * base_height weight -1.0 (not -5.0)
+      * Warm-start from flat CTS model_9999.pt (stiffness=80 matches)
+    """
+
+    experiment_name = "unitree_b1_velocity_cts_v4"
+    max_iterations = 15_000
+    pretrain_actor_ckpt: str = (
+        "logs/rsl_rl/unitree_b1_velocity_cts/2026-06-07_10-02-29/model_9999.pt"
+    )
+
+    def __post_init__(self):
+        super().__post_init__()
+        # V3/V4 diverged via entropy-driven log_std runaway (std 0.7 -> 1e6+,
+        # reward collapse by iter ~600): the softened paper rewards leave the
+        # surrogate too weak to counter entropy_coef=0.02 on log_std. Besides
+        # the LOG_STD_MAX clamp in ActorCriticTXL, drop the entropy bonus so
+        # std doesn't just pin at the clamp ceiling (healthy flat-CTS runs
+        # converged to std ~0.7).
+        self.algorithm.entropy_coef = 0.005

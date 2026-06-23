@@ -141,7 +141,92 @@ def _patched_load(self, path: str, load_optimizer: bool = True):
 OnPolicyRunner.save = _patched_save
 OnPolicyRunner.load = _patched_load
 
+
+# ---------------------------------------------------------------------------
+# Warm-start patch: load a pre-trained actor/critic from a different checkpoint
+# (e.g. plain TXL-CPF) into a PG-TXL policy via strict=False.
+# ---------------------------------------------------------------------------
+# Usage: add  pretrain_actor_ckpt: <path>  to the agent train_cfg dict.
+# Only the keys that are present in BOTH checkpoints are loaded (strict=False);
+# new modules (teacher_encoder, terrain_encoder, aux_head, z_mean/z_std) keep
+# their random init and are trained from the first iteration. The optimizer is
+# reset so new modules start with clean moment estimates (no stale Adam state
+# from the pre-trained modules leaks into the new ones).
+
+_ORIG_RUNNER_INIT_WS = OnPolicyRunner.__init__
+
+
+def _patched_runner_init_warmstart(self, env, train_cfg, log_dir=None, device="cpu"):
+    pretrain_ckpt = train_cfg.pop("pretrain_actor_ckpt", None)
+    # Pre-create the log directory before __init__ initialises SummaryWriter.
+    # EventFileWriter defers the actual file-open to an async thread; that thread
+    # calls io.open(filename, 'ab') which requires the directory to exist.
+    # If makedirs inside EventFileWriter runs AFTER the thread fires (race), the
+    # open fails with FileNotFoundError. Creating the dir here avoids the race.
+    if log_dir is not None:
+        os.makedirs(log_dir, exist_ok=True)
+    _ORIG_RUNNER_INIT_WS(self, env, train_cfg, log_dir=log_dir, device=device)
+
+    if not pretrain_ckpt:
+        return
+    if not os.path.isfile(pretrain_ckpt) and not os.path.isabs(pretrain_ckpt):
+        # Relative paths are documented as repo-root-relative; the CWD is only
+        # the repo root when launched via train.sh, so fall back explicitly.
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), *[".."] * 5))
+        alt = os.path.join(repo_root, pretrain_ckpt)
+        if os.path.isfile(alt):
+            pretrain_ckpt = alt
+    if not os.path.isfile(pretrain_ckpt):
+        # Hard fail: silently training from scratch is known not to work for
+        # PG-TXL, and a quiet warning here cost nothing but a wasted run.
+        raise FileNotFoundError(
+            f"[runner_patches] pretrain_actor_ckpt not found: {pretrain_ckpt} "
+            f"(set pretrain_actor_ckpt='' to deliberately train from scratch)"
+        )
+
+    print(f"[runner_patches] Warm-starting actor from: {pretrain_ckpt}")
+    data = torch.load(pretrain_ckpt, map_location=device, weights_only=False)
+    # rsl_rl checkpoints store the model under "model_state_dict".
+    ckpt_sd = data.get("model_state_dict", data)
+    current_sd = self.alg.policy.state_dict()
+
+    # A shape mismatch in ANY key of a top-level submodule (e.g. the PG-TXL
+    # critic_head whose first Linear widens 256 -> 272) disqualifies the WHOLE
+    # submodule: loading the surviving keys (bias, later layers) around a
+    # random-init weight gives a half-pretrained, half-random module.
+    bad_groups = {
+        k.split(".")[0]
+        for k, v in ckpt_sd.items()
+        if k in current_sd and current_sd[k].shape != v.shape
+    }
+
+    matched, skipped_missing, skipped_shape = [], [], []
+    load_sd = {}
+    for k, v in ckpt_sd.items():
+        if k not in current_sd:
+            skipped_missing.append(k)
+        elif k.split(".")[0] in bad_groups:
+            skipped_shape.append(f"{k}: ckpt{tuple(v.shape)} vs model{tuple(current_sd[k].shape)}")
+        else:
+            load_sd[k] = v
+            matched.append(k)
+
+    self.alg.policy.load_state_dict(load_sd, strict=False)
+
+    # Reset optimizer so new-module params get clean Adam state.
+    self.alg.optimizer.state.clear()
+
+    print(f"[runner_patches] Warm-start loaded {len(matched)} / {len(ckpt_sd)} keys.")
+    if skipped_missing:
+        print(f"[runner_patches]   New modules (random init): {len(skipped_missing)} keys")
+    if skipped_shape:
+        print(f"[runner_patches]   Shape mismatch (skipped): {skipped_shape[:4]}")
+
+
+OnPolicyRunner.__init__ = _patched_runner_init_warmstart
+
 print(
     "[unitree_rl_lab] Patched OnPolicyRunner.save/load to preserve "
-    "curriculum command ranges + env step counter across resume"
+    "curriculum command ranges + env step counter across resume; "
+    "warm-start hook active (pretrain_actor_ckpt)."
 )

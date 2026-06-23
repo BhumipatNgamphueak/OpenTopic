@@ -37,7 +37,7 @@ TRIAL_PHASE1_LENGTH_S: float = 5.0    # tau phase 1: short trials
 TRIAL_PHASE1_BUDGET_S: float = 45.0  # U phase 1:  floor(45/5)+1 = 10 trials max
 TRIAL_PHASE2_LENGTH_S: float = 15.0  # tau phase 2: deployment-length trials
 TRIAL_PHASE2_BUDGET_S: float = 135.0 # U phase 2:  floor(135/15)+1 = 10 trials max
-TRIAL_PHASE2_START_STEPS: int = 1_280_000  # iter 10_000 * 128 steps/iter — 50/50 split of 20k-iter budget
+TRIAL_PHASE2_START_STEPS: int = 1  # Phase 2 from the start — set when resuming a Phase-1 checkpoint to continue purely on Phase-2 schedule
 # Both phases cap at 10 trials; max episode = 10 * 15s = 150s (matches original)
 EPISODE_LENGTH_S_MAX: float = TRIAL_PHASE2_LENGTH_S * 10 + 5.0  # 155 s
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg
@@ -59,6 +59,29 @@ from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 
 from unitree_rl_lab.assets.robots.unitree import UNITREE_GO2_CFG as ROBOT_CFG  # UnitreeActuatorCfg_Go2HV: torque-speed curve + delay
 from unitree_rl_lab.tasks.locomotion import mdp
+
+# Low rough field — 0-5 cm random bumps. Used by OOD-2x + rough eval tasks
+# (`-OOD-2x-RoughField`) to mirror the MuJoCo `scene_rough_0to5.xml` scene.
+ROUGH_FIELD_0TO5_CFG = terrain_gen.TerrainGeneratorCfg(
+    size=(8.0, 8.0),
+    border_width=20.0,
+    num_rows=5,
+    num_cols=4,
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    use_cache=False,
+    sub_terrains={
+        "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
+            proportion=1.0,
+            noise_range=(0.0, 0.05),  # 0–5 cm bumps
+            noise_step=0.01,
+            border_width=0.25,
+        ),
+    },
+)
+
 
 # Medium rough field — 5-10 cm random bumps, no curriculum. Used by the
 # *-RoughField eval tasks for cross-architecture terrain robustness comparison.
@@ -963,6 +986,33 @@ class RobotTxlRandomRoughFieldEnvCfg(RobotTxlRandomEnvCfg):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# OOD-2x + rough field (0–5 cm) — combined DR-OOD + terrain-OOD eval.
+# ─────────────────────────────────────────────────────────────────────────────
+@configclass
+class RobotBaselineOOD2xRoughFieldEnvCfg(RobotBaselineOOD2xEnvCfg):
+    """MLP baseline: 2× DR + rough 0–5 cm terrain. Combined OOD eval."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain.terrain_generator = ROUGH_FIELD_0TO5_CFG
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.curriculum.terrain_levels = None  # type: ignore[assignment]
+
+
+@configclass
+class RobotOODEval2xRoughFieldEnvCfg(RobotOODEval2xEnvCfg):
+    """TXL: 2× DR + rough 0–5 cm terrain. Combined OOD eval (multi-trial)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain.terrain_generator = ROUGH_FIELD_0TO5_CFG
+        self.scene.terrain.terrain_generator.num_rows = 5
+        self.scene.terrain.terrain_generator.num_cols = 4
+        self.curriculum.terrain_levels = None  # type: ignore[assignment]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # TXL-Hard — extended-DR + rough-terrain + longer trial budget training variant.
 # ─────────────────────────────────────────────────────────────────────────────
 # Combines four extensions vs. TXL-P12:
@@ -1148,6 +1198,12 @@ class RobotTxlCpfEnvCfg(RobotEnvCfg):
             },
         )
 
+        # 3) Lock phase-2 transition at iter 3600 (so total 7200 iters split
+        #    50/50 between Phase 1 and Phase 2).  This overrides the global
+        #    TRIAL_PHASE2_START_STEPS constant so this task is self-contained.
+        #    3600 iters × 128 steps/iter (num_steps_per_env) = 460,800 env steps.
+        self.events.sample_trial_schedule.params["phase2_start_steps"] = 460_800
+
 
 @configclass
 class RobotTxlCpfPlayEnvCfg(RobotTxlCpfEnvCfg):
@@ -1157,3 +1213,551 @@ class RobotTxlCpfPlayEnvCfg(RobotTxlCpfEnvCfg):
         self.scene.terrain.terrain_generator.num_rows = 2
         self.scene.terrain.terrain_generator.num_cols = 1
         self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PG-TXL (Privileged-Grounded TXL) — CPF + a 16-D privileged observation on the
+# CRITIC only, plus a reset-time read-back event that stashes the applied DR.
+# The policy (actor) obs group is untouched (50-D), so the deployed actor never
+# sees privileged info. The teacher encoder E^t lives in the policy module and
+# consumes the trailing 16 critic dims; the auxiliary head distills its latent
+# z_t into the actor's in-context hidden state (see modules/actor_critic_txl.py
+# and algorithms/ppo_aux.py). See docs/PG_TXL_design.md.
+# ──────────────────────────────────────────────────────────────────────────────
+
+@configclass
+class RobotPgTxlEnvCfg(RobotTxlCpfEnvCfg):
+    """CPF env + 16-D privileged DR on the CRITIC only (PG-TXL core contribution).
+
+    SAME training environment as TXL-CPF (1x DR, flat terrain, action delay 1-2,
+    default force ranges). The ONLY additions vs. TXL-CPF are:
+      * A 16-D privileged DR vector appended to the CRITIC obs (50→66). The actor
+        stays 50-D and is never given this info (privileged-blind).
+      * A reset-time event that reads the applied DR into env.privileged_dr.
+      * Phase split extended for the 15000-iter run.
+
+    Keeping the identical training distribution as TXL-CPF is intentional: the
+    harder env (2x DR + rough terrain + drops) caused policy collapse even with
+    warm-starting because the distribution shift from the pre-trained checkpoint
+    was too large. The PG-TXL contribution — privileged grounding of the actor's
+    in-context representation — is tested cleanly here on a stable curriculum.
+    A harder variant (rough terrain, wider DR) can be studied separately once
+    the core method is validated.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        # ── 1) 16-D privileged DR on the CRITIC only ──
+        #    Critic obs: 50 proprio + 16 privileged DR = 66.
+        #    The policy auto-detects: priv_dim=16 (cfg) → distill_dim=16, terrain_dim=0.
+        #    The teacher encoder E^t(DR) → z_t feeds the value head and is the
+        #    L_rec distillation target. Terrain height is omitted: on flat terrain
+        #    it is all-zeros and adds no signal.
+        self.observations.critic.privileged = ObsTerm(
+            func=mdp.privileged_dr, clip=(-100.0, 100.0)
+        )
+
+        # ── 2) DR read-back stash (must run after all randomize_* events) ──
+        self.events.update_privileged_dr = EventTerm(
+            func=mdp.update_privileged_dr,
+            mode="reset",
+            params={"asset_cfg": SceneEntityCfg("robot", body_names="base")},
+        )
+
+        # ── 3) Phase split for the 15000-iter run: Phase-1 = 6000 iters ──
+        self.events.sample_trial_schedule.params["phase2_start_steps"] = 6000 * 128
+
+        # ── 4) Obs reshape: drop trial_progress, add foot_contact (4-D) ──
+        #    trial_progress (0→1 ramp over fixed trial duration) is not
+        #    deployment-friendly — the real robot has no fixed trial duration.
+        #    Foot contact (binary per foot) is directly observable on hardware.
+        #    Actor: 50 - 1 + 4 = 53-D.  Critic: 66 - 1 + 4 = 69-D.
+        self.observations.policy.trial_progress = None
+        self.observations.critic.trial_progress = None
+        self.observations.policy.foot_contact = ObsTerm(func=mdp.foot_contact)
+        self.observations.critic.foot_contact = ObsTerm(func=mdp.foot_contact)
+
+
+@configclass
+class RobotPgTxlPlayEnvCfg(RobotPgTxlEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.scene.terrain.terrain_generator.num_rows = 2
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+
+
+@configclass
+class RobotTxlCpfRandomEnvCfg(RobotTxlRandomEnvCfg):
+    """TXL-CPF with TXL-Random's u-sampling — combines:
+
+      * random tau ~ Uniform(5, 15) per episode  (from RobotTxlRandomEnvCfg)
+      * u ~ Uniform(0, 135) per episode          (from RobotTxlRandomEnvCfg)
+      * continue-past-fall semantics             (added here, mirrors RobotTxlCpfEnvCfg)
+
+    Lets us ablate whether CPF improvements generalise across trial-schedule
+    distributions: TXL-CPF (fixed τ=15) vs TXL-CPF-Random (variable τ).
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        # Strip bad_orientation + base_contact from TerminationsCfg, add the
+        # per-step fail-detection event that forces a trial boundary instead.
+        self.terminations.bad_orientation = None
+        self.terminations.base_contact    = None
+
+        self.events.failure_to_trial_boundary = EventTerm(
+            func=mdp.detect_fall_and_force_boundary,
+            mode="interval",
+            interval_range_s=(0.0, 0.0),
+            is_global_time=False,
+            params={
+                "limit_angle":        1.2,
+                "contact_threshold":  100.0,
+                "contact_sensor_cfg": SceneEntityCfg(
+                    "contact_forces", body_names="base"
+                ),
+            },
+        )
+
+
+@configclass
+class RobotTxlCpfRandomPlayEnvCfg(RobotTxlCpfRandomEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.scene.terrain.terrain_generator.num_rows = 2
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+
+
+@configclass
+class RobotTxlCpfP1EnvCfg(RobotEnvCfg):
+    """TXL-CPF-P1 — continue-past-fall + Phase-1 schedule frozen throughout.
+
+      * tau = 5 s, U = 45 s for the entire training (no Phase-2 transition)
+      * CPF: bad_orientation / base_contact become trial-level failures
+
+    Mirrors the existing TXL-P1 (Phase-1-only) variant but with CPF semantics,
+    completing the 3-case CPF ablation: { Phase-1, Phase-1+2, Random }.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        # Freeze Phase 1 schedule by setting Phase-2 values equal to Phase-1
+        # AND using phase2_start_steps=0 which the `> 0` guard treats as
+        # "Phase-2 disabled" — both safety nets.
+        self.events.sample_trial_schedule.params = {
+            "trial_length_s":          TRIAL_PHASE1_LENGTH_S,   # 5 s
+            "adaptation_budget_s_max": TRIAL_PHASE1_BUDGET_S,   # 45 s
+            "phase2_trial_length_s":   TRIAL_PHASE1_LENGTH_S,   # same → no jump
+            "phase2_budget_s_max":     TRIAL_PHASE1_BUDGET_S,   # same → no jump
+            "phase2_start_steps":      0,                       # disabled via guard
+        }
+
+        # CPF semantics: terminations become trial-level failures.
+        self.terminations.bad_orientation = None
+        self.terminations.base_contact    = None
+
+        self.events.failure_to_trial_boundary = EventTerm(
+            func=mdp.detect_fall_and_force_boundary,
+            mode="interval",
+            interval_range_s=(0.0, 0.0),
+            is_global_time=False,
+            params={
+                "limit_angle":        1.2,
+                "contact_threshold":  100.0,
+                "contact_sensor_cfg": SceneEntityCfg(
+                    "contact_forces", body_names="base"
+                ),
+            },
+        )
+
+
+@configclass
+class RobotTxlCpfP1PlayEnvCfg(RobotTxlCpfP1EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.scene.terrain.terrain_generator.num_rows = 2
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TXL-CPF with FIXED trial count per episode (ablation against random schedule).
+# Every episode runs exactly N trials at τ=15 s — no Phase-1/2, no random u.
+# ─────────────────────────────────────────────────────────────────────────────
+@configclass
+class RobotTxlCpfN3EnvCfg(RobotTxlCpfP1EnvCfg):
+    """TXL-CPF with fixed 3 trials per episode, τ=15 s (45 s episodes)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.events.sample_trial_schedule.params = {
+            "trial_length_s":          15.0,
+            "adaptation_budget_s_max": 45.0,  # unused when num_trials_fixed set
+            "phase2_trial_length_s":   15.0,
+            "phase2_budget_s_max":     45.0,
+            "phase2_start_steps":      0,
+            "num_trials_fixed":        3,
+        }
+
+
+@configclass
+class RobotTxlCpfN3PlayEnvCfg(RobotTxlCpfN3EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.scene.terrain.terrain_generator.num_rows = 2
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+
+
+@configclass
+class RobotTxlCpfN10EnvCfg(RobotTxlCpfP1EnvCfg):
+    """TXL-CPF with fixed 10 trials per episode, τ=15 s (150 s episodes)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.events.sample_trial_schedule.params = {
+            "trial_length_s":          15.0,
+            "adaptation_budget_s_max": 150.0,
+            "phase2_trial_length_s":   15.0,
+            "phase2_budget_s_max":     150.0,
+            "phase2_start_steps":      0,
+            "num_trials_fixed":        10,
+        }
+
+
+@configclass
+class RobotTxlCpfN10PlayEnvCfg(RobotTxlCpfN10EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 32
+        self.scene.terrain.terrain_generator.num_rows = 2
+        self.scene.terrain.terrain_generator.num_cols = 1
+        self.commands.base_velocity.ranges = self.commands.base_velocity.limit_ranges
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Helper: scale OOD DR parameters relative to training 1× deviation.
+#
+# Scaling logic (all physical params deviate from nominal = 1.0):
+#   training 1×  friction dev = 0.5   → OOD N× dev = 0.5*N  (clamped ≥ 0.1)
+#   training 1×  mass dev     = 0.1   → OOD N× dev = 0.1*N
+#   training 1×  inertia dev  = 0.2   → OOD N× dev = 0.2*N
+#   training 1×  CoM dev      = 0.05  → OOD N× dev = 0.05*N
+#   training 1×  stiffness dev= 0.15  → OOD N× dev = 0.15*N
+#   training 1×  damping dev  = 0.20  → OOD N× dev = 0.20*N
+#   training 1×  ext_force    = ±20 N → OOD N× = ±20*N N
+#   training 1×  ext_torque   = ±1 Nm → OOD N× = ±1*N Nm
+#   training 1×  push_vel     = ±0.5  → OOD N× = ±0.5*N m/s
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _apply_ood_dr(cfg: "RobotEnvCfg", scale: float) -> None:
+    fric_dev = 0.5 * scale
+    cfg.events.physics_material.params["static_friction_range"]  = (max(0.1, 1.0 - fric_dev), 1.0 + fric_dev)
+    cfg.events.physics_material.params["dynamic_friction_range"] = (max(0.1, 1.0 - fric_dev), 1.0 + fric_dev)
+    mass_dev = 0.1 * scale
+    cfg.events.randomize_base_mass.params["mass_distribution_params"] = (max(0.1, 1.0 - mass_dev), 1.0 + mass_dev)
+    iner_dev = 0.2 * scale
+    cfg.events.randomize_base_inertia.params["scale_range"] = (max(0.1, 1.0 - iner_dev), 1.0 + iner_dev)
+    com_dev = 0.05 * scale
+    cfg.events.randomize_base_com.params["x_range"] = (-com_dev, com_dev)
+    cfg.events.randomize_base_com.params["y_range"] = (-com_dev, com_dev)
+    cfg.events.randomize_base_com.params["z_range"] = (-com_dev, com_dev)
+    stiff_dev = 0.15 * scale
+    cfg.events.randomize_actuator_gains.params["stiffness_distribution_params"] = (max(0.1, 1.0 - stiff_dev), 1.0 + stiff_dev)
+    damp_dev = 0.20 * scale
+    cfg.events.randomize_actuator_gains.params["damping_distribution_params"]   = (max(0.1, 1.0 - damp_dev), 1.0 + damp_dev)
+    f = 20.0 * scale
+    cfg.events.base_external_force_torque.params["force_range"]  = (-f, f)
+    cfg.events.base_external_force_torque.params["torque_range"] = (-scale, scale)
+    v = 0.5 * scale
+    cfg.events.push_robot.params["velocity_range"] = {"x": (-v, v), "y": (-v, v)}
+
+
+def _eval_setup(cfg: "RobotEnvCfg") -> None:
+    cfg.scene.num_envs = 100
+    cfg.scene.terrain.terrain_generator.num_rows = 5
+    cfg.scene.terrain.terrain_generator.num_cols = 4
+    cfg.commands.base_velocity.ranges = cfg.commands.base_velocity.limit_ranges
+    cfg.curriculum = CurriculumCfg()
+    cfg.curriculum.lin_vel_cmd_levels = None  # type: ignore[assignment]
+
+
+def _rough_setup(cfg: "RobotEnvCfg") -> None:
+    cfg.scene.terrain.terrain_generator = ROUGH_FIELD_0TO5_CFG
+    cfg.scene.terrain.terrain_generator.num_rows = 5
+    cfg.scene.terrain.terrain_generator.num_cols = 4
+    cfg.curriculum.terrain_levels = None  # type: ignore[assignment]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Baseline OOD-3x / OOD-4x (flat and rough)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@configclass
+class RobotBaselineOOD3xEnvCfg(RobotBaselineEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 3.0)
+
+
+@configclass
+class RobotBaselineOOD4xEnvCfg(RobotBaselineEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 4.0)
+
+
+@configclass
+class RobotBaselineOOD3xRoughFieldEnvCfg(RobotBaselineOOD3xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotBaselineOOD4xRoughFieldEnvCfg(RobotBaselineOOD4xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TXL-CPF / N3 / N10 — DR×1 rough field (training-distribution DR)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@configclass
+class RobotTxlCpfRoughFieldEnvCfg(RobotTxlCpfEnvCfg):
+    """TXL-CPF on rough field, training-distribution (1×) DR."""
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotTxlCpfN3RoughFieldEnvCfg(RobotTxlCpfN3EnvCfg):
+    """TXL-CPF-N3 on rough field, training-distribution (1×) DR."""
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotTxlCpfN10RoughFieldEnvCfg(RobotTxlCpfN10EnvCfg):
+    """TXL-CPF-N10 on rough field, training-distribution (1×) DR."""
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TXL-CPF OOD-2x / 3x / 4x (flat and rough)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@configclass
+class RobotTxlCpfOOD2xEnvCfg(RobotTxlCpfEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 2.0)
+
+
+@configclass
+class RobotTxlCpfOOD3xEnvCfg(RobotTxlCpfEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 3.0)
+
+
+@configclass
+class RobotTxlCpfOOD4xEnvCfg(RobotTxlCpfEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 4.0)
+
+
+@configclass
+class RobotTxlCpfOOD2xRoughFieldEnvCfg(RobotTxlCpfOOD2xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotTxlCpfOOD3xRoughFieldEnvCfg(RobotTxlCpfOOD3xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotTxlCpfOOD4xRoughFieldEnvCfg(RobotTxlCpfOOD4xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TXL-CPF-N3 OOD-2x / 3x / 4x (flat and rough)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@configclass
+class RobotTxlCpfN3OOD2xEnvCfg(RobotTxlCpfN3EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 2.0)
+
+
+@configclass
+class RobotTxlCpfN3OOD3xEnvCfg(RobotTxlCpfN3EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 3.0)
+
+
+@configclass
+class RobotTxlCpfN3OOD4xEnvCfg(RobotTxlCpfN3EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 4.0)
+
+
+@configclass
+class RobotTxlCpfN3OOD2xRoughFieldEnvCfg(RobotTxlCpfN3OOD2xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotTxlCpfN3OOD3xRoughFieldEnvCfg(RobotTxlCpfN3OOD3xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotTxlCpfN3OOD4xRoughFieldEnvCfg(RobotTxlCpfN3OOD4xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# TXL-CPF-N10 OOD-2x / 3x / 4x (flat and rough)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@configclass
+class RobotTxlCpfN10OOD2xEnvCfg(RobotTxlCpfN10EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 2.0)
+
+
+@configclass
+class RobotTxlCpfN10OOD3xEnvCfg(RobotTxlCpfN10EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 3.0)
+
+
+@configclass
+class RobotTxlCpfN10OOD4xEnvCfg(RobotTxlCpfN10EnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 4.0)
+
+
+@configclass
+class RobotTxlCpfN10OOD2xRoughFieldEnvCfg(RobotTxlCpfN10OOD2xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotTxlCpfN10OOD3xRoughFieldEnvCfg(RobotTxlCpfN10OOD3xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotTxlCpfN10OOD4xRoughFieldEnvCfg(RobotTxlCpfN10OOD4xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PG-TXL OOD-2x / 3x / 4x (flat and rough)
+#
+# Inherit RobotPgTxlEnvCfg so the critic obs stays 66-D (50 proprio + 16
+# privileged DR) and the reset-time DR read-back event is present — required
+# for the PG-TXL checkpoint to load through the strict OnPolicyRunner.load
+# path in eval_ood.py (teacher_encoder / aux_head / z-stat keys + the 272-in
+# critic_head all match). The 16 privileged dims feed only the critic, so the
+# eval'd ACTOR behaviour is identical to a plain-TXL deploy.
+# ─────────────────────────────────────────────────────────────────────────────
+
+@configclass
+class RobotPgTxlOOD2xEnvCfg(RobotPgTxlEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 2.0)
+
+
+@configclass
+class RobotPgTxlOOD3xEnvCfg(RobotPgTxlEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 3.0)
+
+
+@configclass
+class RobotPgTxlOOD4xEnvCfg(RobotPgTxlEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _eval_setup(self)
+        _apply_ood_dr(self, 4.0)
+
+
+@configclass
+class RobotPgTxlOOD2xRoughFieldEnvCfg(RobotPgTxlOOD2xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotPgTxlOOD3xRoughFieldEnvCfg(RobotPgTxlOOD3xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)
+
+
+@configclass
+class RobotPgTxlOOD4xRoughFieldEnvCfg(RobotPgTxlOOD4xEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        _rough_setup(self)

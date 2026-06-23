@@ -311,6 +311,12 @@ class ActorCriticTXL(nn.Module):
         seg_len: int = 128,
         init_noise_std: float = 0.5,
         dropout: float = 0.0,
+        latent_dim: int = 16,
+        priv_dim: int = 0,
+        # 0.1, NOT CTS's 5.0 — must stay in sync with ActorCriticTxlCfg
+        # (5.0 corrupted the actor before the probe was detached).
+        pg_lambda_rec: float = 0.1,
+        pg_rec_warmup: int = 1000,
         **kwargs,
     ):
         super().__init__()
@@ -323,9 +329,42 @@ class ActorCriticTXL(nn.Module):
         self.num_actions = num_actions
         self.d_model = d_model
 
+        # ---- PG-TXL privileged-grounding (auto-detected) ----
+        # Privileged mode turns ON iff the critic sees MORE than the actor. The
+        # critic backbone runs over the proprioceptive head (the first
+        # num_actor_obs dims) only; the trailing privileged columns are split:
+        #   * a DYNAMICS block (distill_dim = the per-episode DR vector) -> teacher
+        #     encoder E^t -> latent z_t. z_t feeds the value head (so E^t trains on
+        #     the value loss) AND is the L_rec target for the aux PROBE head. Note
+        #     L_rec is fully detached on both sides (see compute_aux_loss): it
+        #     trains only aux_head, never the actor — so the privileged signal
+        #     reaches the policy ONLY through the asymmetric critic's advantages.
+        #     It is episode-near-constant and in-context inferable.
+        #   * an optional TERRAIN block (terrain_dim = exteroceptive height scan)
+        #     -> a critic-ONLY encoder -> terrain_embed, fed only to the value
+        #     head. Terrain is value-predictive but step-varying and NOT inferable
+        #     from proprioception, so it must NOT be distilled into the actor
+        #     (doing so injects irreducible noise — audit W1).
+        # The ACTOR never sees any privileged input -> deployed policy is
+        # byte-for-byte the plain TXL actor. Plain TXL (critic==actor) -> all OFF.
+        total_extra = num_critic_obs - num_actor_obs
+        self.use_privileged = total_extra > 0
+        if self.use_privileged:
+            # priv_dim (cfg) names the DYNAMICS (distilled) block; the remainder is
+            # terrain (value-only). Clamp so it never exceeds the available tail.
+            self.distill_dim = priv_dim if (0 < priv_dim <= total_extra) else total_extra
+            self.terrain_dim = total_extra - self.distill_dim
+            self.latent_dim = latent_dim
+            self.terrain_embed_dim = 64 if self.terrain_dim > 0 else 0
+            assert self.distill_dim + self.terrain_dim == total_extra  # N3
+        else:
+            self.distill_dim = self.terrain_dim = self.latent_dim = self.terrain_embed_dim = 0
+        self.priv_dim = self.distill_dim  # back-compat alias
+        critic_proprio_dim = num_actor_obs if self.use_privileged else num_critic_obs
+
         # Separate encoders + backbones for actor and critic.
         self.actor_encoder = MLPEncoder(num_actor_obs, d_model)
-        self.critic_encoder = MLPEncoder(num_critic_obs, d_model)
+        self.critic_encoder = MLPEncoder(critic_proprio_dim, d_model)
 
         self.actor_backbone = TransformerXLBackbone(
             d_model, n_heads, d_ff, n_layers, seg_len, dropout
@@ -341,10 +380,53 @@ class ActorCriticTXL(nn.Module):
             nn.Linear(d_model, num_actions),
         )
         self.critic_head = nn.Sequential(
-            nn.Linear(d_model, d_model),
+            nn.Linear(d_model + self.latent_dim + self.terrain_embed_dim, d_model),
             nn.ReLU(),
             nn.Linear(d_model, 1),
         )
+
+        # ---- PG-TXL: teacher (dynamics) encoder, terrain encoder, aux head ----
+        if self.use_privileged:
+            # E^t: DR vector -> latent z_t (last layer near-zero init like CTS).
+            te_last = nn.Linear(128, self.latent_dim)
+            nn.init.orthogonal_(te_last.weight, gain=0.01)
+            nn.init.constant_(te_last.bias, 0.0)
+            self.teacher_encoder = nn.Sequential(
+                nn.Linear(self.distill_dim, 256), nn.ELU(),
+                nn.Linear(256, 128), nn.ELU(),
+                te_last,
+            )
+            # W2: frozen per-feature reciprocal-magnitude scale for the DR block
+            # (~10-30x scale heterogeneity: friction ~2 vs CoM ~0.1). Makes the
+            # input ~unit so no channel dominates z_t. Deploy-irrelevant (teacher
+            # unused at deploy). Falls back to ones for a non-16-D layout.
+            self.register_buffer(
+                "dr_in_scale", self._make_dr_scale(self.distill_dim), persistent=False
+            )
+            # g: actor in-context hidden -> predicted (standardized) latent.
+            self.aux_head = nn.Sequential(
+                nn.Linear(d_model, 128), nn.ReLU(),
+                nn.Linear(128, self.latent_dim),
+            )
+            # Terrain (value-ONLY) encoder; LayerNorm handles the homogeneous
+            # height scale. Never distilled into the actor.
+            if self.terrain_dim > 0:
+                self.terrain_encoder = nn.Sequential(
+                    nn.LayerNorm(self.terrain_dim),
+                    nn.Linear(self.terrain_dim, 128), nn.ELU(),
+                    nn.Linear(128, self.terrain_embed_dim), nn.ELU(),
+                )
+            # EMA standardization of z_t (stabilizes the L_rec target; CTS lesson).
+            self.register_buffer("z_mean", torch.zeros(self.latent_dim))
+            self.register_buffer("z_std", torch.ones(self.latent_dim))
+            self._z_ema = 0.99
+        # L_rec distillation schedule (read by the PPOAux update patch).
+        self.pg_lambda_rec = float(pg_lambda_rec)
+        self.pg_rec_warmup = int(pg_rec_warmup)
+        # Update-time scratch (set by the batched forward paths, read by the
+        # PPOAux algorithm via compute_aux_loss()). Not part of state_dict.
+        self._last_actor_hidden: torch.Tensor | None = None
+        self._last_z_t: torch.Tensor | None = None
 
         # Gaussian policy with a per-action learnable log_std.
         self.log_std = nn.Parameter(
@@ -424,10 +506,18 @@ class ActorCriticTXL(nn.Module):
             ent = ent * self.action_mask.to(dtype=ent.dtype)
         return ent.sum(dim=-1)
 
+    # Clamp on the learnable log_std. When the reward landscape gives the PPO
+    # surrogate only a weak gradient on log_std, the entropy bonus pushes it up
+    # without bound (observed on B1 CTS V3/V4: std 0.7 -> 1e6+ over ~3.5k iters,
+    # reward collapse). Clamping the *used* value zeroes the entropy gradient at
+    # the bound, so the runaway stops while in-range learning is unaffected.
+    LOG_STD_MIN: float = -4.0  # std 0.018
+    LOG_STD_MAX: float = 0.0   # std 1.0
+
     def update_distribution(self, mean: torch.Tensor):
         mask_f = self.action_mask.to(dtype=mean.dtype)
         mean = mean * mask_f  # force masked slots to zero mean
-        std = torch.exp(self.log_std).expand_as(mean)
+        std = torch.exp(self.log_std.clamp(self.LOG_STD_MIN, self.LOG_STD_MAX)).expand_as(mean)
         self.distribution = Normal(mean, std)
 
     def get_actions_log_prob(self, actions: torch.Tensor) -> torch.Tensor:
@@ -476,25 +566,102 @@ class ActorCriticTXL(nn.Module):
     # ------------------------------------------------------------------
     # Private forward paths
     # ------------------------------------------------------------------
+    @staticmethod
+    def _make_dr_scale(dim: int) -> torch.Tensor:
+        """Reciprocal of the rough per-channel magnitude of the 16-D DR vector
+        (mdp/dr.py layout: friction, restitution, mass_dev, Kp_dev x3, Kd_dev x3,
+        CoM x3, inertia_dev x3, action_delay). Identity for other layouts."""
+        mags = [2.0, 0.3, 0.2, 0.3, 0.3, 0.3, 0.4, 0.4, 0.4,
+                0.1, 0.1, 0.1, 0.4, 0.4, 0.4, 1.0]
+        if dim == len(mags):
+            return 1.0 / torch.tensor(mags)
+        return torch.ones(dim)
+
+    def _split_critic(self, obs: torch.Tensor):
+        """Split critic obs into (proprio, dr, terrain). dr/terrain None if off."""
+        if not self.use_privileged:
+            return obs, None, None
+        na = self.num_actor_obs
+        proprio = obs[..., :na]
+        dr = obs[..., na : na + self.distill_dim]
+        terrain = obs[..., na + self.distill_dim :] if self.terrain_dim > 0 else None
+        return proprio, dr, terrain
+
+    def _critic_value(self, h_c, dr, terrain) -> torch.Tensor:
+        """Value = f(critic hidden, teacher latent z_t, [terrain embed])."""
+        if not self.use_privileged:
+            return self.critic_head(h_c)
+        z_t = self.teacher_encoder(dr * self.dr_in_scale)
+        self._last_z_t = z_t  # value-head input (grad); detached for L_rec
+        parts = [h_c, z_t]
+        if self.terrain_dim > 0 and terrain is not None:
+            parts.append(self.terrain_encoder(terrain))  # value-only, NOT distilled
+        return self.critic_head(torch.cat(parts, dim=-1))
+
     def _actor_step(self, obs: torch.Tensor) -> torch.Tensor:
         token = self.actor_encoder(obs)
         out = self.actor_backbone.forward_step(token)
         return self.actor_head(out)
 
     def _critic_step(self, obs: torch.Tensor) -> torch.Tensor:
-        token = self.critic_encoder(obs)
-        out = self.critic_backbone.forward_step(token)
-        return self.critic_head(out)
+        proprio, dr, terrain = self._split_critic(obs)
+        token = self.critic_encoder(proprio)
+        h_c = self.critic_backbone.forward_step(token)
+        return self._critic_value(h_c, dr, terrain)
 
     def _actor_batch(self, obs: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
         # obs: [T, B, obs_dim] → tokens: [B, T, d_model]
         tokens = self.actor_encoder(obs).transpose(0, 1)
         out = self.actor_backbone(tokens).transpose(0, 1)  # [T, B, d_model]
         out = unpad_trajectories(out, masks)  # [valid, d_model]
+        # Stash the pre-head in-context hidden so PPOAux can distill the teacher
+        # latent into it (aligned per valid timestep with the critic's z_t).
+        self._last_actor_hidden = out
         return self.actor_head(out)
 
     def _critic_batch(self, obs: torch.Tensor, masks: torch.Tensor) -> torch.Tensor:
-        tokens = self.critic_encoder(obs).transpose(0, 1)
+        proprio, dr, terrain = self._split_critic(obs)
+        tokens = self.critic_encoder(proprio).transpose(0, 1)
         out = self.critic_backbone(tokens).transpose(0, 1)
-        out = unpad_trajectories(out, masks)
-        return self.critic_head(out)
+        h_c = unpad_trajectories(out, masks)
+        dr_u = unpad_trajectories(dr, masks) if dr is not None else None
+        terrain_u = unpad_trajectories(terrain, masks) if terrain is not None else None
+        return self._critic_value(h_c, dr_u, terrain_u)
+
+    # ------------------------------------------------------------------
+    # PG-TXL auxiliary distillation loss
+    # ------------------------------------------------------------------
+    def compute_aux_loss(self) -> torch.Tensor | None:
+        """L_rec = MSE(g(h_actor), standardize(detach(z_t))) for the last batch.
+
+        Returns None when privileged grounding is off or the scratch tensors are
+        unset. Must be called right after a paired _actor_batch + _critic_batch
+        over the SAME minibatch/masks so the rows align.
+        """
+        if not self.use_privileged:
+            return None
+        if self._last_actor_hidden is None or self._last_z_t is None:
+            return None
+        # Detach: L_rec trains only aux_head, never the actor backbone.
+        # Without detach, L_rec backprops through the transformer weights and
+        # pulls them toward dynamics reconstruction, degrading locomotion
+        # (observed: 10pp survival drop vs plain TXL-CPF at DR×2).
+        pred = self.aux_head(self._last_actor_hidden.detach())
+        if pred.shape[:-1] != self._last_z_t.shape[:-1]:
+            # Alignment guard — should never trigger if act/evaluate share masks.
+            return None
+        # unpad_trajectories may return [valid, L] or [T, B, L] depending on
+        # whether any trajectory was cut; flatten leading dims for robust stats.
+        with torch.no_grad():
+            tgt = self._last_z_t.detach()
+            # FP32 stats (N2: BF16 latent near the clamp); unbiased=False so a
+            # 1-row batch can't produce a NaN std (N1).
+            tgt_flat = tgt.reshape(-1, self.latent_dim).float()
+            self.z_mean.mul_(self._z_ema).add_((1.0 - self._z_ema) * tgt_flat.mean(0))
+            self.z_std.mul_(self._z_ema).add_(
+                (1.0 - self._z_ema) * tgt_flat.std(0, unbiased=False).clamp_min(1e-2)
+            )
+            tgt_n = (tgt - self.z_mean) / self.z_std
+        # Match dtype: under BF16 autocast pred is BF16 while the FP32 z-stats
+        # promote tgt_n to FP32 — mse_loss requires matching dtypes.
+        return nn.functional.mse_loss(pred, tgt_n.to(pred.dtype))

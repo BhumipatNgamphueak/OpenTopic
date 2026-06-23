@@ -49,7 +49,19 @@ def _ensure_state(env: "ManagerBasedRLEnv") -> None:
     env._trial_counter = torch.zeros(num_envs, dtype=torch.long, device=device)
     env._trials_done = torch.zeros(num_envs, dtype=torch.long, device=device)
     env._trial_boundary_this_step = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    # True iff THIS step's trial boundary was triggered by a fall predicate
+    # (i.e. set by ``force_trial_boundary``).  ``trial_step_hook`` clears it at
+    # the start of every step.  Lets eval scripts distinguish failed boundaries
+    # (cfg-event ``failure_to_trial_boundary`` OR eval-script-side CPF) from
+    # natural boundaries (counter reached ``_trial_length_steps``).
+    env._trial_failed_this_step = torch.zeros(num_envs, dtype=torch.bool, device=device)
     env._episode_should_end = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    # Max displacement from env origin achieved in any trial of the current episode.
+    # Updated at every trial boundary (before pose-reset) so CPF falls don't zero it.
+    # Saved to _completed_episode_max_disp by sample_trial_schedule before zeroing,
+    # so terrain_levels_vel_trial can read the just-completed episode's value.
+    env._max_trial_displacement = torch.zeros(num_envs, dtype=torch.float, device=device)
+    env._completed_episode_max_disp = torch.zeros(num_envs, dtype=torch.float, device=device)
     env._trial_state_ready = True
 
 
@@ -70,6 +82,7 @@ def sample_trial_schedule(
     # When set, tau ~ Uniform(range[0], range[1]) independently per env;
     # adaptation_budget_s_max is used as U_max and phase params are ignored.
     trial_length_s_range: tuple[float, float] | None = None,
+    num_trials_fixed: int | None = None,
 ) -> None:
     """Sample a fresh trial schedule for the given envs at episode reset.
 
@@ -125,12 +138,24 @@ def sample_trial_schedule(
     # total = adaptation trials + 1 final trial, minimum 1
     num_trials = (num_adaptation + 1).clamp_min_(1)
 
+    # Optional override: when num_trials_fixed is set, every episode runs
+    # exactly that many trials (independent of u / tau / phase).
+    if num_trials_fixed is not None and num_trials_fixed > 0:
+        num_trials = torch.full(
+            (n,), int(num_trials_fixed), device=env.device, dtype=torch.long
+        )
+
     env._trial_length_steps[env_ids] = trial_length_steps_tensor
     env._num_trials_target[env_ids] = num_trials
     env._trial_counter[env_ids] = 0
     env._trials_done[env_ids] = 0
     env._trial_boundary_this_step[env_ids] = False
+    env._trial_failed_this_step[env_ids] = False
     env._episode_should_end[env_ids] = False
+    # Save completed-episode max displacement for terrain curriculum before zeroing.
+    # terrain_levels_vel_trial runs AFTER this event, so it reads _completed_episode_max_disp.
+    env._completed_episode_max_disp[env_ids] = env._max_trial_displacement[env_ids]
+    env._max_trial_displacement[env_ids] = 0.0
 
 
 # Reusable SceneEntityCfg for the pose-reset calls below.
@@ -172,8 +197,12 @@ def trial_step_hook(
     if env_ids.numel() == 0:
         return
 
-    # Clear stale boundary flag from last step for these envs first.
+    # Clear stale boundary / failure flags from last step for these envs first.
+    # IMPORTANT: ``failure_to_trial_boundary`` (the CPF cfg event) runs AFTER
+    # ``trial_step_hook`` in the same env.step, so any True it sets on this
+    # step will survive this clear and be visible to eval scripts.
     env._trial_boundary_this_step[env_ids] = False
+    env._trial_failed_this_step[env_ids] = False
 
     env._trial_counter[env_ids] += 1
 
@@ -185,6 +214,14 @@ def trial_step_hook(
 
     boundary_local = boundary.nonzero(as_tuple=False).flatten()
     boundary_global = env_ids[boundary_local]
+
+    # Record max displacement before any pose-reset (for terrain curriculum).
+    robot_asset = env.scene["robot"]
+    pos_2d = robot_asset.data.root_pos_w[boundary_global, :2] - env.scene.env_origins[boundary_global, :2]
+    disp = pos_2d.norm(dim=-1)
+    env._max_trial_displacement[boundary_global] = torch.max(
+        env._max_trial_displacement[boundary_global], disp
+    )
 
     env._trials_done[boundary_global] += 1
     env._trial_counter[boundary_global] = 0
@@ -361,8 +398,23 @@ def force_trial_boundary(
     if env_ids.numel() == 0:
         return
 
+    # Record max displacement before pose-reset (for terrain curriculum).
+    robot_asset = env.scene["robot"]
+    pos_2d = robot_asset.data.root_pos_w[env_ids, :2] - env.scene.env_origins[env_ids, :2]
+    disp = pos_2d.norm(dim=-1)
+    env._max_trial_displacement[env_ids] = torch.max(
+        env._max_trial_displacement[env_ids], disp
+    )
+
     env._trials_done[env_ids] += 1
     env._trial_counter[env_ids] = 0
+    # Mark these envs as "trial ended via fall this step" so the eval script
+    # can log per-trial survived=False even when this path is triggered by the
+    # cfg-level ``failure_to_trial_boundary`` event (inside env.step) rather
+    # than by the eval loop's own CPF check.  Set for BOTH mid-trial and
+    # episode-ending falls — eval reads this flag at boundary detection AND
+    # at episode-end (done=True) detection.
+    env._trial_failed_this_step[env_ids] = True
 
     trials_done = env._trials_done[env_ids]
     trials_target = env._num_trials_target[env_ids]

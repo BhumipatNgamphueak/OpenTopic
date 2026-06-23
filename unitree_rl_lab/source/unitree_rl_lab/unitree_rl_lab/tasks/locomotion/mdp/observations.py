@@ -87,3 +87,44 @@ def trial_progress(env: "ManagerBasedRLEnv") -> torch.Tensor:
         return torch.zeros(env.num_envs, 1, device=env.device)
     progress = counter.float() / length.float().clamp_min(1)
     return progress.clamp(0.0, 1.0).unsqueeze(-1)
+
+
+# ---------------------------------------------------------------------------
+# Privileged observation — PG-TXL teacher input.
+# ---------------------------------------------------------------------------
+# Surfaces the per-env domain-randomization parameters stashed by
+# ``mdp.update_privileged_dr`` (see dr.py). Sim-only: used in the *critic*
+# observation group, never in the policy group, so the deployed actor never
+# sees it. The teacher encoder E^t(x_t) compresses this into the latent z_t
+# that the PG-TXL auxiliary head distills into the actor's in-context state.
+
+
+def foot_contact(
+    env: "ManagerBasedRLEnv",
+    sensor_cfg: SceneEntityCfg = SceneEntityCfg("contact_forces", body_names=".*_foot"),
+    threshold: float = 1.0,
+) -> torch.Tensor:
+    """Binary foot-contact state for all four feet (FL, FR, RL, RR), shape [B, 4].
+
+    Returns 1.0 when the net contact force on a foot exceeds ``threshold`` N,
+    0.0 otherwise.  Deployment-friendly: foot contact is directly observable
+    on the real robot via foot-tip force sensors or estimated from motor torques.
+    """
+    if not hasattr(env, "_foot_contact_sensor_cfg"):
+        sensor_cfg.resolve(env.scene)
+        env._foot_contact_sensor_cfg = sensor_cfg
+    cfg = env._foot_contact_sensor_cfg
+    sensor = env.scene[cfg.name]
+    forces = sensor.data.net_forces_w_history[:, 0, cfg.body_ids, :]  # [B, 4, 3]
+    contact_norm = forces.norm(dim=-1)  # [B, 4]
+    return (contact_norm > threshold).float()
+
+
+def privileged_dr(env: "ManagerBasedRLEnv") -> torch.Tensor:
+    """x^int in R^16 — episode-constant body parameters (see dr.update_privileged_dr)."""
+    from unitree_rl_lab.tasks.locomotion.mdp.dr import PRIVILEGED_DIM
+
+    buf = getattr(env, "privileged_dr", None)
+    if buf is None:
+        return torch.zeros(env.num_envs, PRIVILEGED_DIM, device=env.device)
+    return buf

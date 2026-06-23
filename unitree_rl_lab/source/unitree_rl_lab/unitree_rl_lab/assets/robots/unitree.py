@@ -246,6 +246,98 @@ UNITREE_GO2W_CFG = UnitreeArticulationCfg(
     # fmt: on
 )
 
+# ---------------------------------------------------------------------------
+# Unitree B1 — industrial 50 kg quadruped
+# Motor specs: hip/thigh ~120 Nm, calf ~120 Nm (M0019 series).
+# IMPORTANT: verify effort_limit / velocity_limit from the converted b1.usd
+# after URDF conversion; the values below are nominal from the Unitree B1
+# datasheet and may need updating for your hardware revision.
+# Joint naming is identical to Go2/A1/B2: FL/FR/RL/RR_hip/thigh/calf_joint.
+# USD must be at ${UNITREE_MODEL_DIR}/B1/b1.usd (convert from URDF first).
+# ---------------------------------------------------------------------------
+UNITREE_B1_CFG = UnitreeArticulationCfg(
+    spawn=UnitreeUsdFileCfg(
+        usd_path=f"{UNITREE_MODEL_DIR}/B1/b1.usd",
+    ),
+    init_state=ArticulationCfg.InitialStateCfg(
+        pos=(0.0, 0.0, 0.55),
+        joint_pos={
+            ".*R_hip_joint": -0.1,
+            ".*L_hip_joint":  0.1,
+            "F[L,R]_thigh_joint": 0.8,
+            "R[L,R]_thigh_joint": 1.0,
+            ".*_calf_joint": -1.5,
+        },
+        joint_vel={".*": 0.0},
+    ),
+    actuators={
+        "hip": IdealPDActuatorCfg(
+            joint_names_expr=[".*_hip_joint"],
+            effort_limit=91.0,    # from URDF: effort=91.0035 Nm
+            velocity_limit=19.7,  # from URDF: vel=19.69 rad/s
+            stiffness=80.0,
+            damping=2.0,
+            friction=0.01,
+        ),
+        "thigh": IdealPDActuatorCfg(
+            joint_names_expr=[".*_thigh_joint"],
+            effort_limit=93.3,    # from URDF: effort=93.33 Nm
+            velocity_limit=23.3,  # from URDF: vel=23.32 rad/s
+            stiffness=80.0,
+            damping=2.0,
+            friction=0.01,
+        ),
+        "calf": IdealPDActuatorCfg(
+            joint_names_expr=[".*_calf_joint"],
+            effort_limit=140.0,   # from URDF: effort=140 Nm
+            velocity_limit=15.6,  # from URDF: vel=15.55 rad/s
+            stiffness=80.0,
+            damping=2.0,
+            friction=0.01,
+        ),
+    },
+    # fmt: off
+    joint_sdk_names=[
+        "FR_hip_joint", "FR_thigh_joint", "FR_calf_joint",
+        "FL_hip_joint", "FL_thigh_joint", "FL_calf_joint",
+        "RR_hip_joint", "RR_thigh_joint", "RR_calf_joint",
+        "RL_hip_joint", "RL_thigh_joint", "RL_calf_joint",
+    ],
+    # fmt: on
+)
+
+# Unitree B1 V2 — stiffer PD gains for better gait quality.
+# Stiffness doubled (80→160) to reduce body-contact shuffling;
+# damping scaled proportionally (2→4) to keep the same 40:1 ratio.
+UNITREE_B1_V2_CFG = UNITREE_B1_CFG.replace(
+    actuators={
+        "hip": IdealPDActuatorCfg(
+            joint_names_expr=[".*_hip_joint"],
+            effort_limit=91.0,
+            velocity_limit=19.7,
+            stiffness=160.0,
+            damping=4.0,
+            friction=0.01,
+        ),
+        "thigh": IdealPDActuatorCfg(
+            joint_names_expr=[".*_thigh_joint"],
+            effort_limit=93.3,
+            velocity_limit=23.3,
+            stiffness=160.0,
+            damping=4.0,
+            friction=0.01,
+        ),
+        "calf": IdealPDActuatorCfg(
+            joint_names_expr=[".*_calf_joint"],
+            effort_limit=140.0,
+            velocity_limit=15.6,
+            stiffness=160.0,
+            damping=4.0,
+            friction=0.01,
+        ),
+    }
+)
+
 UNITREE_B2_CFG = UnitreeArticulationCfg(
     # spawn=UnitreeUrdfFileCfg(
     #     asset_path=f"{UNITREE_ROS_DIR}/robots/b2_description/urdf/b2_description.urdf",
