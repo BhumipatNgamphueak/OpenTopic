@@ -22,7 +22,6 @@ ENV/
 outputs/
 
 # Model checkpoints (large)
-
 *.ckpt
 *.pt.bak
 
@@ -38,6 +37,7 @@ logs/rsl_rl/unitree_go2_velocity_txl/2026-04-17_11-01-44/
 *.csv
 *.bag
 *.pt
+!trained_models/*.pt
 /logs/rsl_rl
 /logs/_archive_broken_txl_p1
 /logs/_archive_legacy_txl
