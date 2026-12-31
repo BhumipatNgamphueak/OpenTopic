@@ -6,7 +6,18 @@ Individual course project (FRA 361, FIBO, KMUTT, January to June 2026). The meth
 
 ![Survival in MuJoCo for the four policies](docs/survival_mujoco.png)
 
-**Main result:** under randomization twice as wide as in training, the best transformer policy (N10) survived 46% of MuJoCo episodes, against 33% for the MLP baseline. The policies were trained in Isaac Sim and transferred zero-shot.
+**Main result:** under randomization twice as wide as in training, the best transformer policy (N10) survived 46% of MuJoCo episodes, against 33% for the MLP baseline. The policies were trained in Isaac Sim and transferred zero-shot. With 100 episodes and one trained policy per method, this gap is a promising sign, not a proven one (see [Results](#results)).
+
+## Problem
+
+A policy trained with domain randomization must act before it knows which friction, mass or disturbance it is facing. A memoryless policy can only settle on one cautious behavior for all of them. LocoFormer's idea is to let the policy see its own recent past, including earlier falls, so it can work out the dynamics while it runs.
+
+**Question:** if the policy keeps its memory across several trials with the same hidden dynamics, does it survive better outside the training range, and does it improve from trial to trial?
+
+## Scope
+
+- **Included:** one robot (Go2), one task (walking forward on flat ground), one policy per method, two simulators.
+- **Not included:** LocoFormer's main claim, which is one policy for many robot bodies. There is no real-robot test, no rough terrain and no comparison with the authors' own code.
 
 ## What I implemented
 
@@ -22,11 +33,13 @@ Individual course project (FRA 361, FIBO, KMUTT, January to June 2026). The meth
 
 **Differences from the original Transformer-XL:** position is encoded with ALiBi biases instead of Transformer-XL's relative encoding, and the PPO update recomputes attention inside each 128-step segment instead of attending to a cached previous segment.
 
-## Experiment
+## Experiment setup
 
 - **Policies:** an MLP baseline and three transformer policies that differ in the trial schedule: random (CPF), 3 fixed trials (N3) and 10 fixed trials (N10).
 - **Task:** walk forward at 0.5 m/s on flat ground under external disturbances, in 15 s trials.
 - **Conditions:** 2 simulators × 2 randomization widths, 100 episodes in each.
+
+## Results
 
 | Survival (%) | Isaac Sim 2× | MuJoCo 1× | MuJoCo 2× |
 |---|---:|---:|---:|
@@ -34,6 +47,8 @@ Individual course project (FRA 361, FIBO, KMUTT, January to June 2026). The meth
 | TXL-CPF (random trials) | about 46 | 83 | 40 |
 | TXL-CPF-N3 (3 trials) | **63** | 91 | 41 |
 | TXL-CPF-N10 (10 trials) | about 52 | **96** | **46** |
+
+**How sure are these numbers?** At 100 episodes, 46% has a 95% interval of about 37 to 56% and 33% of about 25 to 43%, so they overlap (Fisher's exact test, p = 0.08). The clearest gap is N3 against the baseline in Isaac Sim (63% against 46%, p = 0.02, not corrected for several comparisons). Each method was trained once, so differences between training seeds are not measured.
 
 ## What did not work
 
@@ -80,7 +95,16 @@ python scripts/sim2sim/eval_metrics.py \
     --scene_xml /path/to/mujoco_menagerie/unitree_go2/scene.xml
 ```
 
-## Credits
+## Open question
 
-- Method: M. Liu, D. Pathak, A. Agarwal, "LocoFormer: Generalist Locomotion via Long-context Adaptation," CoRL 2025.
-- Built on Unitree RL Lab (Apache 2.0), [Isaac Lab](https://github.com/isaac-sim/IsaacLab) and RSL-RL.
+These results cannot separate memory from architecture. Clearing the memory between trials would settle it: if survival does not drop, the gain does not come from adaptation. I did not run that test in this project.
+
+## References
+
+1. M. Liu, D. Pathak, A. Agarwal. [LocoFormer: Generalist Locomotion via Long-context Adaptation](https://proceedings.mlr.press/v305/liu25a.html). CoRL 2025. The method this project follows.
+2. Z. Dai et al. [Transformer-XL: Attentive Language Models Beyond a Fixed-Length Context](https://arxiv.org/abs/1901.02860). 2019. Memory across segments.
+3. O. Press, N. A. Smith, M. Lewis. [Train Short, Test Long: Attention with Linear Biases Enables Input Length Extrapolation](https://arxiv.org/abs/2108.12409). 2021. The position encoding used here (ALiBi).
+4. J. Schulman et al. [Proximal Policy Optimization Algorithms](https://arxiv.org/abs/1707.06347). 2017.
+5. J. Tobin et al. [Domain Randomization for Transferring Deep Neural Networks from Simulation to the Real World](https://arxiv.org/abs/1703.06907). 2017.
+
+**Software:** built on Unitree RL Lab (Apache 2.0), [Isaac Lab](https://github.com/isaac-sim/IsaacLab), RSL-RL and [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie).
