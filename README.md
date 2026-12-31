@@ -1,4 +1,4 @@
-# LocoFormer-style In-Context Locomotion on Unitree Go2
+# LocoFormer on Unitree Go2: Locomotion with Memory Across Trials
 
 My own implementation of the main ideas in [LocoFormer (Liu, Pathak and Agarwal, CoRL 2025)](https://proceedings.mlr.press/v305/liu25a.html) for one robot, the Unitree Go2: a transformer policy that keeps its memory across several trials, so it can adapt to unfamiliar dynamics from its own recent experience, without weight updates.
 
@@ -10,7 +10,15 @@ Individual course project (FRA 361, FIBO, KMUTT, January to June 2026). The meth
 
 ![Survival in MuJoCo for the four policies](docs/survival_mujoco.png)
 
-**Main result:** under randomization twice as wide as in training, the best transformer policy (N10) survived 46% of MuJoCo episodes, against 33% for the MLP baseline. The policies were trained in Isaac Sim and transferred zero-shot. With 100 episodes and one trained policy per method, this gap is a promising sign, not a proven one (see [Results](#results)).
+## At a glance
+
+| | |
+|---|---|
+| **Question** | If a walking policy remembers its earlier trials, falls included, does it survive better when the physics is unfamiliar? |
+| **What I did** | Implemented the transformer policy, multi-trial episodes, trial-aware PPO and a MuJoCo transfer test, then trained four policies. |
+| **Main result** | With randomization twice as wide as in training, the best transformer policy (N10) survived 46% of MuJoCo episodes, against 33% for the MLP baseline. Trained in Isaac Sim, transferred zero-shot. |
+| **How sure** | Promising, not proven: 100 episodes and one trained policy per method (p = 0.08). |
+| **What did not work** | Survival did not clearly improve from trial to trial, so the evidence for in-context adaptation is weak. |
 
 ## Problem
 
@@ -22,6 +30,19 @@ A policy trained with domain randomization must act before it knows which fricti
 
 - **Included:** one robot (Go2), one task (walking forward on flat ground), one policy per method, two simulators.
 - **Not included:** LocoFormer's main claim, which is one policy for many robot bodies. There is no real-robot test, no rough terrain and no comparison with the authors' own code.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph E["One episode, same hidden dynamics"]
+        direction LR
+        T1["Trial 1"] -->|"fall or time limit:<br/>robot resets"| T2["Trial 2"] --> TN["Trial N"]
+    end
+    E -->|"one observation<br/>per control step"| X["Transformer actor<br/>4 layers, 8 heads, width 256"]
+    X <-->|"kept across trials,<br/>cleared when the episode ends"| M["Memory<br/>key/value cache"]
+    X --> A["12 joint targets"]
+```
 
 ## What I implemented
 
