@@ -4,6 +4,10 @@ My own implementation of the main ideas in [LocoFormer (Liu, Pathak and Agarwal,
 
 Individual course project (FRA 361, FIBO, KMUTT, January to June 2026). The method is LocoFormer's. The implementation, training and evaluation here are mine. Simulation only.
 
+![Go2 in MuJoCo: transformer policy on the left, MLP baseline on the right](docs/go2_mujoco_n10_vs_baseline.gif)
+
+*MuJoCo, randomization twice as wide as in training, same external force and friction for both robots, played at 2× speed. The robot restarts after each fall or after 15 s. In this episode N10 survived 7 of 10 trials and the baseline 3 of 10. It is one example, and the averages over 100 episodes are below.*
+
 ![Survival in MuJoCo for the four policies](docs/survival_mujoco.png)
 
 **Main result:** under randomization twice as wide as in training, the best transformer policy (N10) survived 46% of MuJoCo episodes, against 33% for the MLP baseline. The policies were trained in Isaac Sim and transferred zero-shot. With 100 episodes and one trained policy per method, this gap is a promising sign, not a proven one (see [Results](#results)).
