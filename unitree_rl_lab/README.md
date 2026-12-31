@@ -5,10 +5,7 @@
 [![License](https://img.shields.io/badge/license-Apache2.0-yellow.svg)](https://opensource.org/license/apache-2-0)
 [![Discord](https://img.shields.io/badge/-Discord-5865F2?style=flat&logo=Discord&logoColor=white)](https://discord.gg/ZwcVwxv5rq)
 
-> **📦 Part of Vistec Intern Exam Repository**
->
-> This is the complete Isaac Lab framework included in the [Vistec_Intern_Exam](https://github.com/BhumipatNgamphueak/Vistec_Intern_Exam.git) repository.
-> It includes custom configurations for Sim2Sim transfer learning research. See the main [README.md](../README.md) for setup instructions.
+> Isaac Lab framework used by this repository, with added policies, trial scheduling and randomization for the LocoFormer-style experiments. See the main [README.md](../README.md).
 
 ## Overview
 
