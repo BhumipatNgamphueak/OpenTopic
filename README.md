@@ -1,38 +1,30 @@
 # LocoFormer on Unitree Go2: Locomotion with Memory Across Trials
 
-My own implementation of the main ideas in [LocoFormer (Liu, Pathak and Agarwal, CoRL 2025)](https://proceedings.mlr.press/v305/liu25a.html) for one robot, the Unitree Go2: a transformer policy that keeps its memory across several trials, so it can adapt to unfamiliar dynamics from its own recent experience, without weight updates.
+A walking policy with a transformer memory. It remembers its earlier attempts, falls included. The aim is to adjust to unfamiliar physics without retraining. This is my own implementation, for one robot, of the main ideas in [LocoFormer (Liu, Pathak and Agarwal, CoRL 2025)](https://proceedings.mlr.press/v305/liu25a.html).
 
-Individual course project (FRA 361, FIBO, KMUTT, January to June 2026). The method is LocoFormer's. The implementation, training and evaluation here are mine. Simulation only.
+Individual course project (FRA 361, FIBO, KMUTT, January to June 2026). The method is LocoFormer's. The implementation, training and evaluation are mine. Simulation only.
 
 ![Go2 in MuJoCo: transformer policy on the left, MLP baseline on the right](docs/go2_mujoco_n10_vs_baseline.gif)
 
-*MuJoCo, randomization twice as wide as in training, same external force and friction for both robots, played at 2× speed. The robot restarts after each fall or after 15 s. In this episode N10 survived 7 of 10 trials and the baseline 3 of 10. It is one example, and the averages over 100 episodes are below.*
+*One example in MuJoCo at 2× speed, with physics randomized twice as widely as in training. The transformer (N10) survived 7 of 10 trials in this episode and the baseline 3 of 10. The robot restarts after each fall. Averages are below.*
 
-![Survival in MuJoCo for the four policies](docs/survival_mujoco.png)
+**Jump to:** [Problem](#problem) · [Method](#method) · [Results](#results) · [Limits](#limits) · [Run it](#run-it) · [References](#references)
 
-## At a glance
+## In short
 
-| | |
-|---|---|
-| **Question** | If a walking policy remembers its earlier trials, falls included, does it survive better when the physics is unfamiliar? |
-| **What I did** | Implemented the transformer policy, multi-trial episodes, trial-aware PPO and a MuJoCo transfer test, then trained four policies. |
-| **Main result** | With randomization twice as wide as in training, the best transformer policy (N10) survived 46% of MuJoCo episodes, against 33% for the MLP baseline. Trained in Isaac Sim, transferred zero-shot. |
-| **How sure** | Promising, not proven: 100 episodes and one trained policy per method (p = 0.08). |
-| **Trade-off** | The transformers fell less often in MuJoCo but tracked speed slightly worse (0.270 m/s mean error for N10, 0.259 m/s for the baseline) and earned less reward per step. |
-| **What did not work** | Survival did not clearly improve from trial to trial, so the evidence for in-context adaptation is weak. |
+- **Question:** does a walking policy survive unfamiliar physics better if it remembers its earlier trials?
+- **What I built:** the transformer policy, multi-trial training, a PPO version that handles trials, and a transfer test in a second simulator.
+- **Main result:** in MuJoCo, with physics randomized twice as widely as in training, the best transformer survived **46%** of episodes and the MLP baseline **33%**.
+- **Trade-off:** the baseline followed the speed command slightly better and earned more reward.
+- **Not proven:** the survival gap is not conclusive (p = 0.08), and survival did not clearly improve from trial to trial.
 
 ## Problem
 
 A policy trained with domain randomization must act before it knows which friction, mass or disturbance it is facing. A memoryless policy can only settle on one cautious behavior for all of them. LocoFormer's idea is to let the policy see its own recent past, including earlier falls, so it can work out the dynamics while it runs.
 
-**Question:** if the policy keeps its memory across several trials with the same hidden dynamics, does it survive better outside the training range, and does it improve from trial to trial?
+**Scope:** one robot (Go2) walking forward on flat ground, four trained policies, two simulators. LocoFormer's main claim, one policy for many robot bodies, is not tested here. There is no real-robot test, no rough terrain and no comparison with the authors' own code.
 
-## Scope
-
-- **Included:** one robot (Go2), one task (walking forward on flat ground), one policy per method, two simulators.
-- **Not included:** LocoFormer's main claim, which is one policy for many robot bodies. There is no real-robot test, no rough terrain and no comparison with the authors' own code.
-
-## System architecture
+## Method
 
 **The policy.** The actor and the critic are two separate transformers with the same shape. Only the actor is needed after training.
 
@@ -70,7 +62,7 @@ flowchart LR
 
 **How long is the memory?** Each layer attends directly to the last 128 steps, which is 2.6 s at 50 Hz. Information can travel further back through the stacked layers, but not past about 10 s in this design. One trial lasts 15 s, so at the end of a full trial the policy can no longer see the trial before it.
 
-## What I implemented
+### What I implemented
 
 | Part | Where | What it does |
 |---|---|---|
@@ -82,7 +74,8 @@ flowchart LR
 | Per-trial evaluation | [`eval_ood.py`](unitree_rl_lab/scripts/rsl_rl/eval_ood.py) | Reports survival and tracking for each trial in Isaac Sim, to check whether the policy improves with experience |
 | MuJoCo transfer test | [`sim2sim_go2.py`](scripts/sim2sim/sim2sim_go2.py), [`eval_metrics.py`](scripts/sim2sim/eval_metrics.py) | Runs the trained policies in MuJoCo with matching motor limits and randomization, and writes the metrics |
 
-**How this differs from the LocoFormer paper**
+<details>
+<summary><b>How this differs from the LocoFormer paper</b></summary>
 
 | | LocoFormer paper | This project |
 |---|---|---|
@@ -91,41 +84,28 @@ flowchart LR
 | Update | Attends to a cached earlier segment, without gradients through it | Recomputes attention inside each 128-step segment, with no earlier segment |
 | Trial schedule | Random adaptation time, in two phases from short to long trials | The same idea in CPF, plus two fixed schedules (N3, N10) |
 
-## Experiment setup
-
-| Policy | Memory | Trials per training episode |
-|---|---|---|
-| MLP baseline (512, 256, 128) | None | One, 20 s long |
-| TXL-CPF | Transformer | Random: 5 s trials within up to 45 s, then 15 s trials within up to 135 s |
-| TXL-CPF-N3 | Transformer | 3 trials of 15 s |
-| TXL-CPF-N10 | Transformer | 10 trials of 15 s |
-
-CPF stands for "continue past fall". All four share the same robot, main reward terms and randomization, and trained for 7,200 PPO iterations (clip 0.2, γ 0.99, λ 0.95, learning rate 1e-4). The transformers also receive two trial signals that the baseline does not: a trial-boundary flag and the progress within the trial.
-
-**Test task:** walk forward at 0.5 m/s on flat ground with random pushes and a constant external force, in 15 s trials, with 100 episodes per condition. The table reports the last trial that each policy was trained for (trial 1 for the baseline, 3 for N3, 10 for CPF and N10).
-
-| Randomized quantity | Training range (1×) | Test range (2×) |
-|---|---|---|
-| Friction | 0.5 to 1.5 | 0.1 to 2.0 |
-| Base mass | ×0.9 to 1.1 | ×0.8 to 1.2 |
-| Base inertia | ×0.8 to 1.2 | ×0.6 to 1.4 |
-| Center of mass offset | ±0.05 m | ±0.10 m |
-| Motor stiffness | ×0.85 to 1.15 | ×0.70 to 1.30 |
-| Motor damping | ×0.80 to 1.20 | ×0.60 to 1.40 |
-| External force per axis | ±20 N | ±40 N |
-| Push, every 5 to 10 s | ±0.5 m/s | ±1.0 m/s |
-
-**Metrics**
-
-- **Survival:** share of trials that reach 15 s without a fall. Target: 80%.
-- **Velocity error:** length of the difference between commanded and actual horizontal velocity, averaged over time. My slides call it RMSE. Target: under 0.30 m/s. A robot that stands still scores 0.50 m/s.
-- **Reward per step:** the training reward divided by the number of steps.
-- **Action smoothness:** squared second difference of the actions, ‖aₜ − 2aₜ₋₁ + aₜ₋₂‖². Lower is smoother.
-- **Foot slip:** foot speed at the moment of touchdown.
+</details>
 
 ## Results
 
-### Survival, tracking and reward
+I trained four policies in Isaac Sim and tested them in MuJoCo without further training. Three are transformers that differ in how many trials they saw per training episode: a random number (CPF), 3 (N3) or 10 (N10). The baseline is an MLP without memory.
+
+![Survival in MuJoCo for the four policies](docs/survival_mujoco.png)
+
+### Survival is not the whole picture
+
+MuJoCo, physics randomized twice as widely as in training (2×), 100 episodes per policy:
+
+| | MLP baseline | Best transformer (N10) |
+|---|---:|---:|
+| Survival, higher is better | 33% | **46%** |
+| Velocity error, lower is better | **0.259 m/s** | 0.270 m/s |
+| Reward per step, higher is better | **0.239** | −0.023 |
+
+N10 falls less often. When the transformers do fail, they fall sooner than the baseline and earn less reward per step before that.
+
+<details>
+<summary><b>Full table: four policies, two simulators, 1× and 2×</b></summary>
 
 Each cell shows 1× / 2× randomization.
 
@@ -144,7 +124,12 @@ Each cell shows 1× / 2× randomization.
 
 **What this shows.** Survival alone favors the transformers in MuJoCo, but the other metrics do not. All four policies meet the velocity target, and the baseline tracks slightly better and earns more reward per step. The transformers' reward is pulled down by their failures: at 2× in MuJoCo they fall sooner (after 1.9 to 2.9 s on average, against 3.8 s for the baseline) and earn less reward per step before they do.
 
-### How they walk (MuJoCo, 2×)
+</details>
+
+<details>
+<summary><b>How they walk: distance, smoothness, foot slip and torque</b></summary>
+
+MuJoCo, 2× randomization.
 
 | | Baseline | CPF | N3 | N10 |
 |---|---:|---:|---:|---:|
@@ -157,7 +142,11 @@ Each cell shows 1× / 2× randomization.
 
 N3 has the smoothest actions. The baseline walks furthest and varies its torque least. Many of the other gaps are small next to the 95% intervals in my slides. The survivors also differ between policies, so the distances do not compare the same episodes.
 
-### Does the policy adapt from trial to trial? (MuJoCo, 2×)
+</details>
+
+### Does it improve from trial to trial?
+
+MuJoCo, 2×. Survival in the first trial and in the last trial the policy was trained for:
 
 | | First trial (no earlier trial to remember) | Trained last trial | Change |
 |---|---:|---:|---:|
@@ -165,25 +154,70 @@ N3 has the smoothest actions. The baseline walks furthest and varies its torque 
 | TXL-CPF-N3 | 50% | 41% | −9 points |
 | TXL-CPF-N10 | 50% | 46% | −4 points |
 
-If memory across trials helped, survival would rise. It does not, except for 2 points in CPF. N3 and N10 already beat the baseline's 33% in the first trial, before there is any earlier trial to remember, which suggests a more robust starting policy rather than adaptation. The short memory described above may be one reason that later trials do not help. I did not test that.
+**Not clearly.** N3 and N10 already beat the baseline's 33% in the first trial, before there is any earlier trial to remember. That suggests a more robust starting policy rather than adaptation. The short memory may be one reason that later trials do not help. I did not test that.
 
-### How sure are these numbers?
+## Limits
 
-- At 100 episodes, 46% has a 95% interval of about 37 to 56% and 33% of about 25 to 43%. They overlap (Fisher's exact test, p = 0.08).
-- N3 against the baseline in Isaac Sim is 63% against 46% (p = 0.02, not corrected for several comparisons). I treat it as unconfirmed: a survival curve in my slides ends near 55% for the baseline in this condition, while the slide tables say 46%.
-- Each method was trained once, so differences between training seeds are not measured.
+- **Small samples:** 46% has a 95% interval of about 37 to 56% and 33% of about 25 to 43% (100 episodes each, Fisher's exact test, p = 0.08).
+- **One training run per method,** so differences between training seeds are not measured.
+- **Target missed:** no policy reached my 80% survival target at 2×.
+- **One number is unconfirmed:** in Isaac Sim, N3 against the baseline is 63% against 46% (p = 0.02, not corrected for several comparisons), but a survival curve in my slides ends near 55% for the baseline.
+- **Not reproducible from this repository alone:** the results come from my final course presentation (May 29, 2026), and the raw result files are not included.
+- **Open question:** clearing the memory between trials would show whether memory causes the gain. I did not run that test.
 
-## What did not work
+## Experiment details
 
-- No policy reached the 80% survival target at 2× randomization.
-- No transformer beat the baseline on velocity error or reward per step in MuJoCo.
-- There is no clear evidence of adaptation from trial to trial.
+<details>
+<summary><b>The four policies and the training settings</b></summary>
 
-## Status of this repository
+| Policy | Memory | Trials per training episode |
+|---|---|---|
+| MLP baseline (512, 256, 128) | None | One, 20 s long |
+| TXL-CPF | Transformer | Random: 5 s trials within up to 45 s, then 15 s trials within up to 135 s |
+| TXL-CPF-N3 | Transformer | 3 trials of 15 s |
+| TXL-CPF-N10 | Transformer | 10 trials of 15 s |
+
+CPF stands for "continue past fall". All four share the same robot, main reward terms and randomization, and trained for 7,200 PPO iterations (clip 0.2, γ 0.99, λ 0.95, learning rate 1e-4). The transformers also receive two trial signals that the baseline does not: a trial-boundary flag and the progress within the trial.
+
+**Test task:** walk forward at 0.5 m/s on flat ground with random pushes and a constant external force, in 15 s trials, with 100 episodes per condition. The table reports the last trial that each policy was trained for (trial 1 for the baseline, 3 for N3, 10 for CPF and N10).
+
+</details>
+
+<details>
+<summary><b>What was randomized</b></summary>
+
+| Randomized quantity | Training range (1×) | Test range (2×) |
+|---|---|---|
+| Friction | 0.5 to 1.5 | 0.1 to 2.0 |
+| Base mass | ×0.9 to 1.1 | ×0.8 to 1.2 |
+| Base inertia | ×0.8 to 1.2 | ×0.6 to 1.4 |
+| Center of mass offset | ±0.05 m | ±0.10 m |
+| Motor stiffness | ×0.85 to 1.15 | ×0.70 to 1.30 |
+| Motor damping | ×0.80 to 1.20 | ×0.60 to 1.40 |
+| External force per axis | ±20 N | ±40 N |
+| Push, every 5 to 10 s | ±0.5 m/s | ±1.0 m/s |
+
+</details>
+
+<details>
+<summary><b>How each metric is defined</b></summary>
+
+- **Survival:** share of trials that reach 15 s without a fall. Target: 80%.
+- **Velocity error:** length of the difference between commanded and actual horizontal velocity, averaged over time. My slides call it RMSE. Target: under 0.30 m/s. A robot that stands still scores 0.50 m/s.
+- **Reward per step:** the training reward divided by the number of steps.
+- **Action smoothness:** squared second difference of the actions, ‖aₜ − 2aₜ₋₁ + aₜ₋₂‖². Lower is smoother.
+- **Foot slip:** foot speed at the moment of touchdown.
+
+</details>
+
+<details>
+<summary><b>What is in this repository</b></summary>
 
 The results above come from my final course presentation (May 29, 2026). The repository has the training setups and trained checkpoints for all four policies, and the evaluation scripts for both simulators. The raw result files and training curves of the final runs are not included, so the tables here cannot be recomputed from this repository. Logs in `logs/` come from earlier variants with a longer training run, and their numbers differ.
 
 Also here, but not part of the results above: a later variant with a privileged critic (PG-TXL, see [`docs/PG_TXL_design.md`](docs/PG_TXL_design.md)) and simulation training code for the Unitree B1.
+
+</details>
 
 ## Run it
 
@@ -217,10 +251,6 @@ python scripts/sim2sim/eval_metrics.py \
     --num_trials 10 --trial_length_s 15 --num_episodes 100 \
     --scene_xml /path/to/mujoco_menagerie/unitree_go2/scene.xml
 ```
-
-## Open question
-
-These results cannot separate memory from architecture. Clearing the memory between trials would settle it: if survival does not drop, the gain does not come from adaptation. I did not run that test in this project.
 
 ## References
 
